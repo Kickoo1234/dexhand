@@ -1,0 +1,249 @@
+:root {
+  color-scheme: light;
+  font-family: "Segoe UI", Arial, sans-serif;
+  background: #eef1f3;
+  color: #172028;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#viewer {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: #eef1f3;
+}
+
+#viewer {
+  position: relative;
+  min-width: 320px;
+  min-height: 420px;
+}
+
+#scene {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+#scene:active {
+  cursor: grabbing;
+}
+
+.viewer-header {
+  position: absolute;
+  top: 22px;
+  left: 24px;
+  right: 24px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.product-name {
+  font-size: 22px;
+  line-height: 1.1;
+  font-weight: 700;
+}
+
+.hand-side {
+  margin-top: 5px;
+  color: #55616b;
+  font-size: 13px;
+}
+
+.mode-badge {
+  border: 1px solid #aeb8bf;
+  background: rgba(250, 252, 253, 0.92);
+  color: #44515a;
+  padding: 6px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mode-badge[data-state="live"] {
+  background: rgba(18, 126, 92, 0.92);
+  color: #fff;
+}
+
+.mode-badge[data-state="commanding"] {
+  background: rgba(210, 132, 22, 0.94);
+  color: #fff;
+}
+
+.mode-badge[data-state="error"] {
+  background: rgba(177, 49, 43, 0.94);
+  color: #fff;
+}
+
+.drag-hint {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(25, 45, 54, 0.12);
+  color: #51616a;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.connection-detail {
+  position: absolute;
+  left: 18px;
+  bottom: 70px;
+  z-index: 4;
+  max-width: min(520px, calc(100vw - 36px));
+  padding: 8px 12px;
+  border: 1px solid rgba(25, 45, 54, 0.13);
+  border-radius: 9px;
+  background: rgba(247, 249, 250, 0.86);
+  color: #42515a;
+  font-size: 12px;
+  box-shadow: 0 5px 18px rgba(25, 45, 54, 0.08);
+  backdrop-filter: blur(8px);
+}
+
+#scene.joint-dragging {
+  cursor: ns-resize !important;
+}
+
+.viewer-tools {
+  position: absolute;
+  left: 24px;
+  bottom: 22px;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid #c5cdd2;
+  border-radius: 6px;
+  background: rgba(250, 252, 253, 0.94);
+  box-shadow: 0 5px 18px rgba(35, 44, 51, 0.12);
+}
+
+.viewer-tools button {
+  min-width: 58px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #26323a;
+  font: 600 12px "Segoe UI", Arial, sans-serif;
+  cursor: pointer;
+}
+
+.viewer-tools button:hover,
+.viewer-tools button:focus-visible,
+.viewer-tools button[aria-pressed="false"] {
+  border-color: #aeb9c0;
+  background: #e7ecef;
+  outline: none;
+}
+
+.selection-panel {
+  position: absolute;
+  right: 24px;
+  bottom: 22px;
+  width: 218px;
+  border: 1px solid #c4ccd1;
+  border-radius: 6px;
+  background: rgba(250, 252, 253, 0.95);
+  padding: 14px;
+  box-shadow: 0 7px 24px rgba(35, 44, 51, 0.13);
+  pointer-events: none;
+}
+
+.selection-kicker {
+  color: #69757e;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.selection-name {
+  min-height: 29px;
+  margin-top: 3px;
+  font-size: 20px;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.selection-panel dl {
+  margin: 10px 0 0;
+  border-top: 1px solid #d7dde1;
+}
+
+.selection-panel dl div {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 7px;
+  font-size: 12px;
+}
+
+.selection-panel dt {
+  color: #69757e;
+}
+
+.selection-panel dd {
+  margin: 0;
+  font-weight: 650;
+}
+
+.board-label {
+  position: absolute;
+  min-width: 40px;
+  transform: translate(-50%, -50%);
+  border: 1px solid #c48828;
+  border-radius: 3px;
+  background: rgba(255, 250, 237, 0.94);
+  color: #5e430e;
+  padding: 3px 5px;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.board-label::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: 10px;
+  background: #c48828;
+}
+
+@media (max-width: 760px), (max-height: 590px) {
+  .viewer-header {
+    top: 14px;
+    left: 16px;
+    right: 16px;
+  }
+
+  .viewer-tools {
+    left: 16px;
+    bottom: 14px;
+  }
+
+  .selection-panel {
+    right: 16px;
+    bottom: 14px;
+    width: 190px;
+  }
+
+  .selection-name {
+    font-size: 17px;
+  }
+}

@@ -12,13 +12,17 @@ license = { text = "Proprietary" }
 authors = [
     { name = "DexHand021 local tools" }
 ]
-dependencies = []
+dependencies = [
+    "pywebview==6.2.1",
+]
 
 [project.scripts]
 dexhand-cli = "dexhand_cli:main"
 dexhand-gui = "dexhand_gui:main"
+dexhand-3d = "dexhand_visualizer:main"
 
 [tool.setuptools]
+packages = ["dexhand_visualizer"]
 py-modules = [
     "dexhand_calibration",
     "dexhand_cli",
@@ -27,12 +31,23 @@ py-modules = [
     "dexhand_gui_common",
     "dexhand_gui_expert",
     "dexhand_gui_simple",
+    "dexhand_live_control",
     "dexhand_protocol",
     "dexhand_reactive",
     "dexhand_simulation",
     "dexhand_trajectory",
     "dexhand_transport",
     "dexhand_wrapper",
+]
+
+[tool.setuptools.package-data]
+dexhand_visualizer = [
+    "web/*.html",
+    "web/*.css",
+    "web/*.js",
+    "web/*.json",
+    "web/vendor/*",
+    "web/vendor/addons/controls/*",
 ]
 
 [tool.unittest]

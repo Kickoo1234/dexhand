@@ -2,6 +2,10 @@
 
 Python tooling for controlling a DexHand021 robotic hand over ZLG CAN-FD.
 
+to do:
+- tony stark esque hand
+- command/api calling ability control hand 
+
 ## Hardware
 
 - DexHand021 robotic hand
@@ -40,7 +44,7 @@ Use the simple GUI when you want named-joint/finger controls and safer presets:
 
 ```powershell
 python .\dexhand_gui.py --mode simple
-AZ Z ```
+```
 
 Use the expert GUI when you want raw board IDs, motor enable masks, payload-level
 testing, and calibration controls:
@@ -63,6 +67,38 @@ or ZLG adapter:
 python .\dexhand_gui.py --mode simple --simulate
 python .\dexhand_gui.py --mode expert --simulate
 ```
+
+## 3D Hand Viewer
+
+After connecting the Simple Dashboard, use **3D Hand** to open its live companion
+window. Encoder feedback articulates all 12 modeled joints, and each motor marker
+can be selected and dragged to command that joint. Flexion and thumb-rotation
+markers use vertical dragging; finger spread uses horizontal dragging. The amber
+target indicator shows the requested angle while the hand geometry remains tied
+to measured feedback.
+
+The dashboard remains the only CAN owner. It sends guarded viewer commands using
+the selected speed, strength, control mode, and safety preset, and prevents a
+viewer drag from overlapping a dashboard trajectory. Closing the viewer,
+disconnecting, changing the selected hand, losing feedback, or encountering a
+motor error stops the interactive command stream.
+
+Install the project dependencies before using the viewer:
+
+```powershell
+python -m pip install -e .
+```
+
+The viewer uses Microsoft Edge WebView2 on Windows. Current Windows 10 and 11
+installations commonly include it; if the viewer reports that it cannot start,
+install or repair the Microsoft Edge WebView2 Runtime.
+
+The viewer must be launched by the connected Simple Dashboard so it receives an
+authenticated local bridge session. Direct launches intentionally exit with an
+instruction to use the dashboard.
+
+Three.js `0.185.1` and OrbitControls are bundled with the project, so the 3D scene
+does not need internet access at runtime.
 
 The GUI is intentionally guarded. Motion commands require a connected controller,
 background receive, live feedback for the selected board, current under the safety
@@ -111,6 +147,8 @@ python .\dexhand_wrapper.py --dll ".\dep\zlgcan.dll" scan
 - `dexhand_gui_expert.py`: expert/raw dashboard with calibration controls
 - `dexhand_gui_simple.py`: named-joint simple dashboard
 - `dexhand_gui.py`: GUI launcher, defaulting to expert mode
+- `dexhand_visualizer`: articulated Three.js viewer and authenticated local bridge
+- `dexhand_live_control.py`: feedback-led interactive motion coordinator
 
 ## Board And Joint Mapping
 

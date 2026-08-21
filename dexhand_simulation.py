@@ -65,6 +65,7 @@ class SimulatedDexHandController:
             for board_ids in board_ids_for_hand(hand).values()
             for board_id in board_ids
         }
+        self._latest_feedback_at: dict[int, float] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -341,6 +342,10 @@ class SimulatedDexHandController:
         with self._state_lock:
             return dict(self._latest_feedback)
 
+    def get_latest_feedback_timestamp(self, board_id: int) -> Optional[float]:
+        with self._state_lock:
+            return self._latest_feedback_at.get(board_id)
+
     def start_background_receive(self, timeout_ms: int = 100, max_frames: int = 100, callback=None) -> None:
         self._require_connected()
         if self.is_receiving:
@@ -384,6 +389,7 @@ class SimulatedDexHandController:
         )
         with self._state_lock:
             self._latest_feedback[board_id] = feedback
+            self._latest_feedback_at[board_id] = time.monotonic()
         self._queue_feedback_event(feedback)
 
     def _touch_for_angles(self, motor1_angle: float, motor2_angle: float) -> Optional[TouchFeedback]:
@@ -398,6 +404,8 @@ class SimulatedDexHandController:
         )
 
     def _queue_feedback_event(self, feedback: BoardFeedback) -> None:
+        with self._state_lock:
+            self._latest_feedback_at[feedback.board_id] = time.monotonic()
         self._event_queue.put(
             DexHandEvent(
                 frame=CanFdFrame(MOTION_FEEDBACK_BASE + feedback.board_id, b""),

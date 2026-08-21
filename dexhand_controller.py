@@ -77,6 +77,7 @@ class DexHandController:
         self._last_receive_error: Optional[Exception] = None
         self._state_lock = threading.Lock()
         self._latest_feedback: dict[int, BoardFeedback] = {}
+        self._latest_feedback_at: dict[int, float] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -642,6 +643,11 @@ class DexHandController:
         with self._state_lock:
             return dict(self._latest_feedback)
 
+    def get_latest_feedback_timestamp(self, board_id: int) -> Optional[float]:
+        """Return the monotonic receipt time for a board's newest feedback."""
+        with self._state_lock:
+            return self._latest_feedback_at.get(board_id)
+
     def _receive_loop(
         self,
         timeout_ms: int,
@@ -656,6 +662,7 @@ class DexHandController:
                     if event.feedback is not None and event.board_id is not None:
                         with self._state_lock:
                             self._latest_feedback[event.board_id] = event.feedback
+                            self._latest_feedback_at[event.board_id] = time.monotonic()
                     self._event_queue.put(event)
                     if callback is not None:
                         callback(event)

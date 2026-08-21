@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DexHand021 3D</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js",
+        "three/addons/": "./vendor/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main id="viewer" aria-label="DexHand021 3D model">
+    <canvas id="scene"></canvas>
+
+    <header class="viewer-header">
+      <div>
+        <div class="product-name">DexHand021</div>
+        <div id="hand-side" class="hand-side">Left hand</div>
+      </div>
+      <div id="mode-badge" class="mode-badge" data-state="connecting">CONNECTING</div>
+    </header>
+
+    <nav class="viewer-tools" aria-label="View controls">
+      <button id="reset-view" type="button" title="Reset view">Reset</button>
+      <button id="fit-view" type="button" title="Fit hand to view">Fit</button>
+      <button id="toggle-labels" type="button" aria-pressed="true" title="Toggle board labels">Labels</button>
+    </nav>
+
+    <aside id="selection" class="selection-panel" aria-live="polite">
+      <div class="selection-kicker">SELECTED MOTOR</div>
+      <div id="selection-name" class="selection-name">None</div>
+      <dl>
+        <div><dt>Board</dt><dd id="selection-board">--</dd></div>
+        <div><dt>Motor</dt><dd id="selection-motor">--</dd></div>
+        <div><dt>Side</dt><dd id="selection-side">--</dd></div>
+        <div><dt>Measured</dt><dd id="selection-measured">--</dd></div>
+        <div><dt>Target</dt><dd id="selection-target">--</dd></div>
+      </dl>
+      <div id="drag-hint" class="drag-hint">Select a motor, then drag its marker</div>
+    </aside>
+
+    <div id="connection-detail" class="connection-detail" role="status">
+      Connecting to the Simple Dashboard…
+    </div>
+
+    <div id="board-labels" class="board-labels" aria-hidden="true"></div>
+  </main>
+  <script type="module" src="./main.js?v=live-control-2"></script>
+</body>
+</html>
