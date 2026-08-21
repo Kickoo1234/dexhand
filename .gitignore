@@ -19,3 +19,4 @@ dist/
 calibration_logs/
 *.log
 
+/.VSCodeCounter/
