@@ -1,0 +1,156 @@
+import unittest
+from unittest.mock import patch
+
+from dexhand_controller import DexHandConnectionConfig, DexHandController
+from dexhand_protocol import BROADCAST_FRAME_ID, BoardFeedback, MotorFeedback, preview_joint_command
+from dexhand_transport import ZCANException
+
+
+class _AliveThread:
+    def is_alive(self) -> bool:
+        return True
+
+
+class _FakeCan:
+    channel_handle = object()
+
+    def __init__(self) -> None:
+        self.transmitted = []
+
+    def transmit(self, frame) -> None:
+        self.transmitted.append(frame)
+
+
+def _feedback(board_id: int = 0x03) -> BoardFeedback:
+    return BoardFeedback(
+        board_id=board_id,
+        motor1=MotorFeedback(current=0, velocity=0, position=1000, angle=10.0),
+        motor2=MotorFeedback(current=0, velocity=0, position=2000, angle=20.0),
+    )
+
+
+class ControllerSafetyGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.controller = DexHandController(
+            DexHandConnectionConfig(motion_max_angle_delta=10.0, motion_max_current=50)
+        )
+        self.fake_can = _FakeCan()
+        self.controller._can = self.fake_can
+        self.controller._receive_thread = _AliveThread()
+        with self.controller._state_lock:
+            self.controller._latest_feedback[0x03] = _feedback()
+
+    def _preview(self, angle1: float = 12.0, angle2: float = 22.0, current: int = 20):
+        return preview_joint_command(
+            board_id=0x03,
+            control_mode="impedance_grasp",
+            motor_enable=0x03,
+            motor1_angle=angle1,
+            motor2_angle=angle2,
+            motor1_speed=15000,
+            motor2_speed=15000,
+            motor1_current=current,
+            motor2_current=current,
+        )
+
+    def test_successful_preview_transmits_frame(self) -> None:
+        preview = self._preview()
+
+        self.controller.send_previewed_motor_command(preview)
+
+        self.assertEqual(self.fake_can.transmitted, [preview.frame])
+
+    def test_requires_background_receive(self) -> None:
+        self.controller._receive_thread = None
+
+        with self.assertRaisesRegex(ZCANException, "Start background receive"):
+            self.controller.send_previewed_motor_command(self._preview())
+        self.assertEqual(self.fake_can.transmitted, [])
+
+    def test_requires_live_feedback(self) -> None:
+        with self.controller._state_lock:
+            self.controller._latest_feedback.clear()
+
+        with self.assertRaisesRegex(ZCANException, "No live feedback"):
+            self.controller.send_previewed_motor_command(self._preview())
+        self.assertEqual(self.fake_can.transmitted, [])
+
+    def test_rejects_large_angle_delta(self) -> None:
+        with self.assertRaisesRegex(ZCANException, "too far from live feedback"):
+            self.controller.send_previewed_motor_command(self._preview(angle1=25.0))
+        self.assertEqual(self.fake_can.transmitted, [])
+
+    def test_rejects_current_above_limit(self) -> None:
+        with self.assertRaisesRegex(ZCANException, "current exceeds"):
+            self.controller.send_previewed_motor_command(self._preview(current=60))
+        self.assertEqual(self.fake_can.transmitted, [])
+
+    def test_joint_stage_zeroes_disabled_peer_fields(self) -> None:
+        previews = self.controller.send_joint_stage(
+            {"index_dip": 0.0},
+            hand="left",
+            current=20,
+        )
+
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(previews[0].motor_enable, 0x01)
+        self.assertEqual(previews[0].motor2_pos, 0)
+        self.assertEqual(previews[0].motor2_speed, 0)
+        self.assertEqual(previews[0].motor2_current, 10)
+
+    def test_joint_trajectory_streams_frames_by_degrees_per_second(self) -> None:
+        self.controller.config = DexHandConnectionConfig(
+            motion_max_angle_delta=100.0,
+            motion_max_current=50,
+        )
+
+        with patch("dexhand_controller.time.sleep"):
+            previews = self.controller.send_joint_trajectory(
+                {"index_mcp": 40.0},
+                hand="left",
+                velocity_degrees_per_second=10.0,
+                update_hz=10.0,
+                lookahead_seconds=0.2,
+                minimum_lookahead_degrees=3.0,
+                firmware_speed=15000,
+                current=20,
+            )
+
+        self.assertEqual(len(previews), 20)
+        self.assertEqual(len(self.fake_can.transmitted), 20)
+        self.assertGreater(previews[0].motor2_target_angle, 21.0)
+        self.assertEqual(previews[-1].motor2_target_angle, 40.0)
+
+    def test_joint_trajectory_rejects_invalid_velocity(self) -> None:
+        with self.assertRaisesRegex(ValueError, "velocity_degrees_per_second"):
+            self.controller.send_joint_trajectory(
+                {"index_mcp": 40.0},
+                velocity_degrees_per_second=0,
+            )
+
+    def test_joint_trajectory_can_use_broadcast_frames(self) -> None:
+        self.controller.config = DexHandConnectionConfig(
+            motion_max_angle_delta=100.0,
+            motion_max_current=50,
+        )
+
+        with patch("dexhand_controller.time.sleep"):
+            previews = self.controller.send_joint_trajectory(
+                {"index_mcp": 40.0},
+                hand="left",
+                velocity_degrees_per_second=10.0,
+                update_hz=10.0,
+                firmware_speed=15000,
+                current=30,
+                use_broadcast=True,
+            )
+
+        self.assertEqual(len(previews), 20)
+        self.assertEqual(len(self.fake_can.transmitted), 20)
+        self.assertTrue(all(frame.can_id == BROADCAST_FRAME_ID for frame in self.fake_can.transmitted))
+        self.assertEqual(previews[-1].target_angles["ff_mcp"], 40.0)
+        self.assertEqual(previews[-1].currents["ff_mcp"], 30)
+
+
+if __name__ == "__main__":
+    unittest.main()

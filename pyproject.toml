@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dexhand021-tools"
+version = "0.1.0"
+description = "Python wrapper and Tk GUIs for DexHand021 over ZLG CAN-FD"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+authors = [
+    { name = "DexHand021 local tools" }
+]
+dependencies = []
+
+[project.scripts]
+dexhand-cli = "dexhand_cli:main"
+dexhand-gui = "dexhand_gui:main"
+
+[tool.setuptools]
+py-modules = [
+    "dexhand_calibration",
+    "dexhand_cli",
+    "dexhand_controller",
+    "dexhand_gui",
+    "dexhand_gui_common",
+    "dexhand_gui_expert",
+    "dexhand_gui_simple",
+    "dexhand_protocol",
+    "dexhand_reactive",
+    "dexhand_simulation",
+    "dexhand_trajectory",
+    "dexhand_transport",
+    "dexhand_wrapper",
+]
+
+[tool.unittest]
+start-directory = "tests"

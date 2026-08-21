@@ -1,0 +1,40 @@
+import unittest
+
+from dexhand_controller import DexHandConnectionConfig
+from dexhand_protocol import ClearErrorResult, FeedbackConfigResult
+from dexhand_simulation import SimulatedDexHandController
+
+
+class SimulationControllerTests(unittest.TestCase):
+    def test_simulated_controller_connects_and_generates_feedback(self) -> None:
+        controller = SimulatedDexHandController(DexHandConnectionConfig(motion_max_angle_delta=100.0))
+        controller.connect()
+        self.assertTrue(controller.is_connected)
+
+        results = controller.enable_feedback(hand="left")
+        self.assertTrue(all(isinstance(result, FeedbackConfigResult) for result in results))
+
+        controller.start_background_receive()
+        preview = controller.send_named_joint_command("index_mcp", 20.0, hand="left")
+        feedback = controller.get_latest_joint_feedback("index_mcp", "left")
+        events = controller.drain_events()
+        controller.close()
+
+        self.assertEqual(preview.motor2_target_angle, 20.0)
+        self.assertIsNotNone(feedback)
+        assert feedback is not None
+        self.assertEqual(feedback.angle, 20.0)
+        self.assertTrue(any(event.kind == "feedback" for event in events))
+
+    def test_simulated_controller_clear_errors_acknowledges_boards(self) -> None:
+        controller = SimulatedDexHandController()
+        controller.connect()
+
+        results = controller.clear_errors(hand="left")
+
+        self.assertEqual(len(results), 6)
+        self.assertTrue(all(isinstance(result, ClearErrorResult) for result in results))
+
+
+if __name__ == "__main__":
+    unittest.main()
