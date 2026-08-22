@@ -1,6 +1,7 @@
 import unittest
 
-from dexhand_gui_common import SAFETY_GUARD_PRESETS, SIMPLE_POSES
+from dexhand_gui_common import SAFETY_GUARD_PRESETS, SIMPLE_POSES, choose_detected_hand
+from dexhand_protocol import HandProbeResult
 
 
 class SimplePoseTests(unittest.TestCase):
@@ -35,6 +36,34 @@ class SimplePoseTests(unittest.TestCase):
         self.assertEqual(SAFETY_GUARD_PRESETS["Conservative 10 deg"], 10.0)
         self.assertEqual(SAFETY_GUARD_PRESETS["Trajectory 45 deg"], 45.0)
         self.assertEqual(SAFETY_GUARD_PRESETS["Full pose 100 deg"], 100.0)
+
+
+class HandDetectionTests(unittest.TestCase):
+    @staticmethod
+    def _result(left: int, right: int, probable: str | None = None) -> HandProbeResult:
+        return HandProbeResult(
+            frames_seen=left + right,
+            unique_can_ids=(),
+            probable_hand=probable,
+            firmware_versions={
+                "left": {board_id: 1 for board_id in range(0x01, 0x01 + left)},
+                "right": {board_id: 1 for board_id in range(0x07, 0x07 + right)},
+            },
+            sampled_frames=(),
+        )
+
+    def test_selects_only_responding_hand(self) -> None:
+        self.assertEqual(choose_detected_hand(self._result(0, 6)), "right")
+
+    def test_selects_side_with_more_responding_boards(self) -> None:
+        self.assertEqual(choose_detected_hand(self._result(2, 5), preferred="left"), "right")
+
+    def test_uses_preference_only_for_tie(self) -> None:
+        self.assertEqual(choose_detected_hand(self._result(6, 6), preferred="right"), "right")
+
+    def test_rejects_absent_hand(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "No DexHand boards responded"):
+            choose_detected_hand(self._result(0, 0))
 
 
 if __name__ == "__main__":

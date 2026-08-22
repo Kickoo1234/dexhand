@@ -2,7 +2,13 @@ import unittest
 from unittest.mock import patch
 
 from dexhand_controller import DexHandConnectionConfig, DexHandController
-from dexhand_protocol import BROADCAST_FRAME_ID, BoardFeedback, MotorFeedback, preview_joint_command
+from dexhand_protocol import (
+    BROADCAST_FRAME_ID,
+    BoardFeedback,
+    HandProbeResult,
+    MotorFeedback,
+    preview_joint_command,
+)
 from dexhand_transport import ZCANException
 
 
@@ -19,6 +25,15 @@ class _FakeCan:
 
     def transmit(self, frame) -> None:
         self.transmitted.append(frame)
+
+    def probe_hand(self, seconds: float = 0.25) -> HandProbeResult:
+        return HandProbeResult(
+            frames_seen=6,
+            unique_can_ids=(),
+            probable_hand="left",
+            firmware_versions={"left": {board_id: 1 for board_id in range(1, 7)}, "right": {}},
+            sampled_frames=(),
+        )
 
 
 def _feedback(board_id: int = 0x03) -> BoardFeedback:
@@ -63,6 +78,14 @@ class ControllerSafetyGuardTests(unittest.TestCase):
         self.assertIsNotNone(record)
         assert record is not None
         self.assertEqual(record.preview, preview)
+
+    def test_probe_hand_requires_idle_receive_and_delegates_to_transport(self) -> None:
+        self.controller._receive_thread = None
+
+        result = self.controller.probe_hand(seconds=0.1)
+
+        self.assertEqual(result.probable_hand, "left")
+        self.assertEqual(len(result.firmware_versions["left"]), 6)
 
     def test_rejected_preview_does_not_replace_last_command(self) -> None:
         accepted = self._preview()

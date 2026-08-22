@@ -20,6 +20,7 @@ from dexhand_protocol import (
     ClearErrorResult,
     DexHandEvent,
     FeedbackConfigResult,
+    HandProbeResult,
     MotorFeedback,
     MotorCommandPreview,
     all_joint_names,
@@ -173,6 +174,11 @@ class DexHandController:
             timeout_seconds=timeout_seconds,
         )
         return versions
+
+    def probe_hand(self, seconds: float = 0.25) -> HandProbeResult:
+        """Safely identify responding left/right boards before feedback starts."""
+        self._require_no_background_receive("probe_hand")
+        return self._require_connection().probe_hand(seconds=seconds)
 
     def enable_feedback(
         self,

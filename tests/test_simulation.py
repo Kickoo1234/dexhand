@@ -6,6 +6,15 @@ from dexhand_simulation import SimulatedDexHandController
 
 
 class SimulationControllerTests(unittest.TestCase):
+    def test_simulated_probe_detects_complete_left_hand(self) -> None:
+        controller = SimulatedDexHandController()
+        controller.connect()
+
+        result = controller.probe_hand()
+
+        self.assertEqual(result.probable_hand, "left")
+        self.assertEqual(len(result.firmware_versions["left"]), 6)
+
     def test_simulated_controller_connects_and_generates_feedback(self) -> None:
         controller = SimulatedDexHandController(DexHandConnectionConfig(motion_max_angle_delta=100.0))
         controller.connect()

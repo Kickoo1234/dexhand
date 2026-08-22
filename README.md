@@ -86,6 +86,14 @@ viewer drag from overlapping a dashboard trajectory. Closing the viewer,
 disconnecting, changing the selected hand, losing feedback, or encountering a
 motor error stops the interactive command stream.
 
+The Simple Dashboard automatically opens the configured CAN-FD adapter at
+startup and performs a read-only firmware probe across both hand address ranges.
+It selects the side with the most responding boards, enables periodic feedback,
+and reports whether all six boards answered. **Connect** retries detection after
+a cable or powered hand is attached; **Disconnect** closes the session. The hand
+selector and connection settings remain available for dual-hand or nonstandard
+adapter setups, but the bundled defaults require no input for the normal setup.
+
 Install the project dependencies before using the viewer:
 
 ```powershell

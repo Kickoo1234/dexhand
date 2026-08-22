@@ -7,6 +7,8 @@ import threading
 from abc import ABC, abstractmethod
 from typing import Callable
 
+from dexhand_protocol import HandProbeResult
+
 
 STRENGTH_PRESETS = {
     "gentle": 20,
@@ -90,6 +92,27 @@ SIMPLE_POSES = {
         "little_mcp": 75.0,
     },
 }
+
+
+def choose_detected_hand(result: HandProbeResult, preferred: str = "left") -> str:
+    """Choose the best detected side, using preference only for an exact tie."""
+    counts = {
+        side: len(result.firmware_versions.get(side, {}))
+        for side in ("left", "right")
+    }
+    best_count = max(counts.values())
+    if best_count > 0:
+        candidates = [side for side, count in counts.items() if count == best_count]
+        if preferred in candidates:
+            return preferred
+        return candidates[0]
+    if result.probable_hand in ("left", "right"):
+        return result.probable_hand
+    if result.probable_hand == "both" and preferred in ("left", "right"):
+        return preferred
+    raise RuntimeError(
+        "No DexHand boards responded. Check hand power, CAN-FD cable, adapter, and channel."
+    )
 
 
 class GuiWorkerMixin(ABC):

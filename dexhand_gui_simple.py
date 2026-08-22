@@ -6,7 +6,6 @@ import queue
 import time
 import tkinter as tk
 from dataclasses import replace
-from pathlib import Path
 from tkinter import messagebox, ttk
 
 from dexhand_gui_common import (
@@ -15,6 +14,7 @@ from dexhand_gui_common import (
     SAFETY_GUARD_PRESETS,
     SIMPLE_POSES,
     STRENGTH_PRESETS,
+    choose_detected_hand,
 )
 from dexhand_diagnostics import build_diagnostic_report, fault_action
 from dexhand_wrapper import (
@@ -58,8 +58,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._viewer_bridge: ViewerBridgeServer | None = None
         self._viewer_control: ViewerControlService | None = None
         self._viewer_button: ttk.Button | None = None
+        self._connect_button: ttk.Button | None = None
+        self._connecting = False
+        self._connect_attempt_id = 0
 
-        self.dll_var = tk.StringVar(value=str(Path("dep") / "zlgcan.dll"))
+        self.dll_var = tk.StringVar(value=str(DexHandConnectionConfig().dll_path))
         self.device_type_var = tk.StringVar(value=str(ZCAN_USBCANFD_200U))
         self.device_index_var = tk.StringVar(value="0")
         self.channel_var = tk.StringVar(value="1")
@@ -76,6 +79,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self.after(50, self._poll_controller_events)
         self.after(50, self._poll_ui_queue)
         self.after(500, self._poll_visualizer_process)
+        self.after(250, lambda: self.connect(automatic=True))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_ui(self) -> None:
@@ -110,9 +114,9 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             width=10,
         ).grid(row=0, column=5, sticky="ew", padx=(6, 12))
 
-        ttk.Button(toolbar, text="Connect", command=self.connect).grid(row=0, column=6, padx=(0, 6))
-        ttk.Button(toolbar, text="Reconnect", command=self.reconnect).grid(row=0, column=7, padx=(0, 6))
-        ttk.Button(toolbar, text="Disconnect", command=self.disconnect).grid(row=0, column=8)
+        self._connect_button = ttk.Button(toolbar, text="Connect", command=self.connect)
+        self._connect_button.grid(row=0, column=6, padx=(0, 6))
+        ttk.Button(toolbar, text="Disconnect", command=self.disconnect).grid(row=0, column=7)
 
         settings = ttk.LabelFrame(self, text="Settings", padding=10)
         settings.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 10))
@@ -317,9 +321,14 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
     def set_status(self, status: str) -> None:
         self.status_var.set(status)
 
-    def connect(self) -> None:
-        if self.controller is not None and self.controller.is_connected:
+    def connect(self, automatic: bool = False) -> None:
+        if self._connecting or (self.controller is not None and self.controller.is_connected):
             return
+        self._connecting = True
+        self._connect_attempt_id += 1
+        attempt_id = self._connect_attempt_id
+        if self._connect_button is not None:
+            self._connect_button.configure(state="disabled")
         dll_path = self.dll_var.get()
         device_type = int(self.device_type_var.get(), 0)
         device_index = int(self.device_index_var.get(), 0)
@@ -328,35 +337,49 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         safety_guard = self._safety_guard_degrees()
 
         def work() -> None:
-            config = DexHandConnectionConfig(
-                dll_path=dll_path,
-                device_type=device_type,
-                device_index=device_index,
-                channel=channel,
-                motion_max_current=max(STRENGTH_PRESETS.values()),
-                motion_max_angle_delta=safety_guard,
-            )
-            controller = SimulatedDexHandController(config) if self.simulate else DexHandController(config)
-            controller.connect()
-            controller.enable_feedback(hand=hand, mode="periodic", period_ms=100)
-            controller.start_background_receive()
-            self.ui_queue.put(("connected", controller))
+            controller = None
+            try:
+                config = DexHandConnectionConfig(
+                    dll_path=dll_path,
+                    device_type=device_type,
+                    device_index=device_index,
+                    channel=channel,
+                    motion_max_current=max(STRENGTH_PRESETS.values()),
+                    motion_max_angle_delta=safety_guard,
+                )
+                controller = (
+                    SimulatedDexHandController(config)
+                    if self.simulate
+                    else DexHandController(config)
+                )
+                controller.connect()
+                probe = controller.probe_hand(seconds=0.25)
+                if attempt_id != self._connect_attempt_id:
+                    controller.close()
+                    return
+                detected_hand = choose_detected_hand(probe, preferred=hand)
+                feedback_results = controller.enable_feedback(
+                    hand=detected_hand,
+                    mode="periodic",
+                    period_ms=100,
+                )
+                controller.start_background_receive()
+                self.ui_queue.put(
+                    ("connected", (attempt_id, controller, detected_hand, probe, feedback_results))
+                )
+            except Exception as exc:
+                if controller is not None:
+                    controller.close()
+                self.ui_queue.put(("connect_failed", (attempt_id, exc, automatic)))
 
-        self.run_worker("Connecting...", work)
+        self.run_worker("Detecting DexHand...", work)
 
     def _safety_guard_degrees(self) -> float:
         return SAFETY_GUARD_PRESETS[self.safety_guard_var.get()]
 
-    def reconnect(self) -> None:
-        controller = self._require_controller()
-
-        def work() -> None:
-            controller.reconnect(attempts=3, delay_seconds=1.0, restart_receive=True)
-            self.ui_queue.put(("reconnected", None))
-
-        self.run_worker("Reconnecting...", work)
-
     def disconnect(self) -> None:
+        self._connect_attempt_id += 1
+        self._connecting = False
         self._shutdown_viewer_session()
         controller = self.controller
         self.controller = None
@@ -364,6 +387,8 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             controller.close()
         if self._viewer_button is not None:
             self._viewer_button.configure(state="disabled")
+        if self._connect_button is not None:
+            self._connect_button.configure(state="normal")
         self.status_var.set("Disconnected")
         self._log("Disconnected")
 
@@ -711,22 +736,57 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
     def _handle_ui_message(self, kind: str, payload: object) -> None:
         if kind == "connected":
-            self.controller = payload  # type: ignore[assignment]
+            attempt_id, controller, detected_hand, probe, feedback_results = payload  # type: ignore[misc]
+            if attempt_id != self._connect_attempt_id:
+                controller.close()
+                return
+            self.controller = controller
+            self.hand_var.set(detected_hand)
+            self._connecting = False
+            if self._connect_button is not None:
+                self._connect_button.configure(state="disabled")
             if self._viewer_button is not None:
                 self._viewer_button.configure(state="normal")
             self._fault_advice_active = False
             self._temperature_advice_active = False
-            self.status_var.set("Connected and receiving")
+            detected_boards = probe.firmware_versions[detected_hand]
+            board_count = len(detected_boards)
+            acknowledged = sum(result.acknowledged for result in feedback_results)
+            self.status_var.set(
+                f"Connected: {detected_hand.title()} hand ({board_count}/6 boards)"
+            )
             mode = "SIM" if self.simulate else "hardware"
             self._log(
-                f"Connected ({mode}), feedback enabled, background receive started; "
+                f"Auto-detected {detected_hand} hand ({mode}): {board_count}/6 boards "
+                f"responded, feedback acknowledged by {acknowledged}/6; "
                 f"safety guard={self.safety_guard_var.get()}"
             )
-        elif kind == "reconnected":
-            self._fault_advice_active = False
-            self._temperature_advice_active = False
-            self.status_var.set("Connected and receiving")
-            self._log("Reconnected")
+            if board_count < 6 or acknowledged < 6:
+                responding = ", ".join(f"0x{board_id:02X}" for board_id in detected_boards)
+                self._log(
+                    f"WARNING: Partial hand detection. Responding boards: {responding or 'none'}; "
+                    "check power, CAN wiring, and board connections before commanding motion.",
+                    major=True,
+                )
+            other_hand = "right" if detected_hand == "left" else "left"
+            if probe.firmware_versions[other_hand]:
+                self._log(
+                    f"Both hands were detected; selected {detected_hand} because it had the "
+                    "stronger response or matched the current preference.",
+                    major=True,
+                )
+        elif kind == "connect_failed":
+            attempt_id, error, automatic = payload  # type: ignore[misc]
+            if attempt_id != self._connect_attempt_id:
+                return
+            self._connecting = False
+            if self._connect_button is not None:
+                self._connect_button.configure(state="normal")
+            self.status_var.set("No hand detected - Connect to retry")
+            label = "Automatic hand detection" if automatic else "Hand detection"
+            self._log(f"{label} failed: {error}", major=True)
+            if not automatic:
+                messagebox.showerror("DexHand Connection", str(error))
         elif kind == "errors_cleared":
             self._fault_advice_active = False
             self.status_var.set("Connected and receiving")

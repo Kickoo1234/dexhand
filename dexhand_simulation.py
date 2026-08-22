@@ -20,6 +20,7 @@ from dexhand_protocol import (
     ClearErrorResult,
     DexHandEvent,
     FeedbackConfigResult,
+    HandProbeResult,
     MotorCommandPreview,
     MotorFeedback,
     TouchFeedback,
@@ -109,6 +110,17 @@ class SimulatedDexHandController:
             side: {board_id: 0x62DA for board_id in board_ids}
             for side, board_ids in board_ids_for_hand(hand).items()
         }
+
+    def probe_hand(self, seconds: float = 0.25) -> HandProbeResult:
+        self._require_connected()
+        versions = self.read_firmware("left")
+        return HandProbeResult(
+            frames_seen=6,
+            unique_can_ids=tuple(CONFIG_RESPONSE_BASE + board_id for board_id in versions["left"]),
+            probable_hand="left",
+            firmware_versions={"left": versions["left"], "right": {}},
+            sampled_frames=(),
+        )
 
     def enable_feedback(
         self,
