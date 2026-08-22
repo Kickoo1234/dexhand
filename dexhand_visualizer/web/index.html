@@ -15,42 +15,75 @@
   </script>
 </head>
 <body>
-  <main id="viewer" aria-label="DexHand021 3D model">
+  <main id="viewer" aria-label="DexHand021 robotics-control viewport">
     <canvas id="scene"></canvas>
 
     <header class="viewer-header">
-      <div>
+      <div class="product-identity">
         <div class="product-name">DexHand021</div>
         <div id="hand-side" class="hand-side">Left hand</div>
       </div>
-      <div id="mode-badge" class="mode-badge" data-state="connecting">CONNECTING</div>
+      <div id="mode-badge" class="mode-badge" data-state="connecting">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>CONNECTING</span>
+      </div>
     </header>
 
     <nav class="viewer-tools" aria-label="View controls">
-      <button id="reset-view" type="button" title="Reset view">Reset</button>
-      <button id="fit-view" type="button" title="Fit hand to view">Fit</button>
-      <button id="toggle-labels" type="button" aria-pressed="true" title="Toggle board labels">Labels</button>
+      <button id="reset-view" type="button" title="Reset to the default view">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v5h5M5.6 8.4A8 8 0 1 1 4 13"/></svg>
+        <span>Reset</span>
+      </button>
+      <button id="fit-view" type="button" title="Fit the hand to the viewport">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+        <span>Fit</span>
+      </button>
+      <button id="toggle-labels" type="button" aria-pressed="false" title="Toggle board-address labels">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM8 10h8M8 14h5"/></svg>
+        <span>Labels</span>
+      </button>
     </nav>
 
-    <aside id="selection" class="selection-panel" aria-live="polite">
-      <div class="selection-kicker">SELECTED MOTOR</div>
-      <div id="selection-name" class="selection-name">None</div>
-      <dl>
-        <div><dt>Board</dt><dd id="selection-board">--</dd></div>
-        <div><dt>Motor</dt><dd id="selection-motor">--</dd></div>
-        <div><dt>Side</dt><dd id="selection-side">--</dd></div>
-        <div><dt>Measured</dt><dd id="selection-measured">--</dd></div>
-        <div><dt>Target</dt><dd id="selection-target">--</dd></div>
+    <aside id="selection" class="inspector" aria-live="polite">
+      <div class="inspector-header">
+        <div class="inspector-kicker">JOINT INSPECTOR</div>
+        <div id="selection-name" class="selection-name">No selection</div>
+      </div>
+
+      <dl class="property-grid">
+        <div><dt>Motor ID</dt><dd id="selection-motor">&mdash;</dd></div>
+        <div><dt>Finger</dt><dd id="selection-finger">&mdash;</dd></div>
+        <div><dt>Joint</dt><dd id="selection-joint">&mdash;</dd></div>
+        <div><dt>Limits</dt><dd id="selection-limits">&mdash;</dd></div>
       </dl>
-      <div id="drag-hint" class="drag-hint">Select a motor, then drag its marker</div>
+
+      <div class="angle-readouts">
+        <div>
+          <span>MEASURED</span>
+          <strong id="selection-measured">&mdash;</strong>
+        </div>
+        <div>
+          <span>TARGET</span>
+          <strong id="selection-target">&mdash;</strong>
+        </div>
+      </div>
+
+      <div class="target-control">
+        <div class="target-control-header">
+          <label for="target-slider">Target angle</label>
+          <output id="target-slider-value" for="target-slider">&mdash;</output>
+        </div>
+        <input id="target-slider" type="range" min="0" max="100" step="0.1" value="0" disabled>
+        <div id="target-slider-hint" class="control-hint">Select a joint in the viewport</div>
+      </div>
     </aside>
 
     <div id="connection-detail" class="connection-detail" role="status">
-      Connecting to the Simple Dashboard…
+      Connecting to the Simple Dashboard&hellip;
     </div>
-
-    <div id="board-labels" class="board-labels" aria-hidden="true"></div>
+    <div id="joint-tooltip" class="joint-tooltip" role="tooltip" hidden></div>
+    <div id="board-labels" class="board-labels" aria-hidden="true" hidden></div>
   </main>
-  <script type="module" src="./main.js?v=live-control-2"></script>
+  <script type="module" src="./main.js?v=robotics-ui-1"></script>
 </body>
 </html>

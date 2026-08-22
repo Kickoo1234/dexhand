@@ -109,6 +109,22 @@ class ViewerControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ZCANException, "stale"):
             self.service.motion.begin_drag("index_mcp", 1)
 
+    def test_abandoned_viewer_drag_releases_motion_owner(self) -> None:
+        self.service.set_settings(
+            ViewerMotionSettings(
+                velocity_degrees_per_second=20.0,
+                current=20,
+                safety_guard_degrees=10.0,
+                command_lease_seconds=0.15,
+            )
+        )
+        self.service.motion.begin_drag("index_mcp", 1)
+        self.service.motion.update_drag("index_mcp", 1.0, 2)
+        self.service.motion.wait_for_idle(timeout=0.75)
+        self.assertIsNone(self.service.motion.active_owner)
+        owner = self.service.motion.begin_dashboard_motion("pose")
+        self.service.motion.end_dashboard_motion(owner)
+
 
 class SimulatedViewerIntegrationTests(unittest.TestCase):
     def test_simulated_controller_feedback_and_drag_flow_through_service(self) -> None:

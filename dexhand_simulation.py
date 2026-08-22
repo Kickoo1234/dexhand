@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from dexhand_controller import DexHandConnectionConfig
+from dexhand_controller import DexHandConnectionConfig, MotionCommandRecord
 from dexhand_protocol import (
     CONFIG_RESPONSE_BASE,
     DEFAULT_MOTOR_CURRENT,
@@ -66,6 +66,7 @@ class SimulatedDexHandController:
             for board_id in board_ids
         }
         self._latest_feedback_at: dict[int, float] = {}
+        self._last_motion_commands: dict[int, MotionCommandRecord] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -263,6 +264,11 @@ class SimulatedDexHandController:
         motor1_angle = preview.motor1_target_angle if preview.motor1_target_angle is not None else feedback.motor1.angle
         motor2_angle = preview.motor2_target_angle if preview.motor2_target_angle is not None else feedback.motor2.angle
         self._set_board_angles(preview.board_id, motor1_angle, motor2_angle)
+        with self._state_lock:
+            self._last_motion_commands[preview.board_id] = MotionCommandRecord(
+                preview=preview,
+                sent_at=time.monotonic(),
+            )
 
     def send_joint_stage(
         self,
@@ -345,6 +351,13 @@ class SimulatedDexHandController:
     def get_latest_feedback_timestamp(self, board_id: int) -> Optional[float]:
         with self._state_lock:
             return self._latest_feedback_at.get(board_id)
+
+    def get_latest_feedback_frame(self, board_id: int) -> Optional[CanFdFrame]:
+        return None
+
+    def get_last_motion_command(self, board_id: int) -> Optional[MotionCommandRecord]:
+        with self._state_lock:
+            return self._last_motion_commands.get(board_id)
 
     def start_background_receive(self, timeout_ms: int = 100, max_frames: int = 100, callback=None) -> None:
         self._require_connected()

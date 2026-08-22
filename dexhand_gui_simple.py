@@ -16,6 +16,7 @@ from dexhand_gui_common import (
     SIMPLE_POSES,
     STRENGTH_PRESETS,
 )
+from dexhand_diagnostics import build_diagnostic_report, fault_action
 from dexhand_wrapper import (
     CONTROL_MODES,
     DexHandConnectionConfig,
@@ -50,6 +51,8 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._finger_canvas: tk.Canvas | None = None
         self._fault_advice_active = False
         self._temperature_advice_active = False
+        self._last_fault_event: DexHandEvent | None = None
+        self._recent_fault_events: list[DexHandEvent] = []
         self._activity_entries: list[tuple[str, bool]] = []
         self._viewer_process = ViewerProcessManager()
         self._viewer_bridge: ViewerBridgeServer | None = None
@@ -276,6 +279,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         )
         activity_filter.grid(row=0, column=1, sticky="w")
         activity_filter.bind("<<ComboboxSelected>>", self._render_activity_log)
+        ttk.Button(
+            activity_controls,
+            text="Copy Diagnostics",
+            command=self.copy_diagnostics,
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
 
         self.log_text = tk.Text(log_frame, height=18, wrap="word")
         self.log_text.grid(row=1, column=0, sticky="nsew")
@@ -424,6 +432,47 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             if feedback is not None:
                 var.set(feedback.angle)
         self._log("Copied live joint angles into targets")
+
+    def copy_diagnostics(self) -> None:
+        if self.controller is None:
+            self._log("No controller session is available to diagnose", major=True)
+            return
+        report = self._build_diagnostic_report(self._last_fault_event, all_boards=True)
+        self.clipboard_clear()
+        self.clipboard_append(report)
+        self.update_idletasks()
+        self._log("Copied comprehensive diagnostics to the clipboard")
+
+    def _build_diagnostic_report(
+        self,
+        event: DexHandEvent | None = None,
+        *,
+        all_boards: bool,
+    ) -> str:
+        controller = self.controller
+        if controller is None:
+            return "DEXHAND021 DIAGNOSTIC SNAPSHOT\ncontroller=unavailable"
+        motion_state = (
+            self._viewer_control.motion.snapshot()
+            if self._viewer_control is not None
+            else {"busy": False, "owner": None, "joint": None, "target_deg": None, "error": None}
+        )
+        return build_diagnostic_report(
+            controller,
+            self.hand_var.get(),
+            event=event,
+            motion_state=motion_state,
+            ui_state={
+                "mode": self.mode_var.get(),
+                "strength": self.strength_var.get(),
+                "configured_current_mA": STRENGTH_PRESETS[self.strength_var.get()],
+                "velocity_deg_s": self.speed_var.get(),
+                "safety_guard": self.safety_guard_var.get(),
+                "simulation": self.simulate,
+            },
+            recent_events=self._recent_fault_events if all_boards else None,
+            all_boards=all_boards,
+        )
 
     def apply_pose(self, pose_name: str) -> None:
         pose = SIMPLE_POSES[pose_name]
@@ -720,18 +769,28 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._update_live_feedback()
         elif event.kind == "error":
             self._log(event.description, major=True)
+            self._last_fault_event = event
+            self._recent_fault_events.append(event)
+            del self._recent_fault_events[:-20]
             if self._viewer_control is not None:
                 self._viewer_control.motion.cancel_all("Motor fault reported by DexHand")
+            self._log(
+                self._build_diagnostic_report(event, all_boards=False),
+                major=True,
+            )
             if not self._fault_advice_active:
                 self._fault_advice_active = True
                 self.status_var.set("Motor fault - clear errors")
-                self._log(
-                    "ACTION: Motor protection has stopped motion. Remove any obstruction "
-                    "or excessive load, then click Clear Errors before trying another command.",
-                    major=True,
-                )
+            self._log(f"ACTION: {fault_action(event)}", major=True)
         elif event.kind == "warning":
             self._log(event.description, major=True)
+            self._last_fault_event = event
+            self._recent_fault_events.append(event)
+            del self._recent_fault_events[:-20]
+            self._log(
+                self._build_diagnostic_report(event, all_boards=False),
+                major=True,
+            )
             if "motor_temperature_high" in event.description and not self._temperature_advice_active:
                 if self._viewer_control is not None:
                     self._viewer_control.motion.cancel_all("Motor temperature warning")

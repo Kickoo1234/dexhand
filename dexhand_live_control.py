@@ -17,6 +17,7 @@ INTERACTIVE_UPDATE_HZ = 20.0
 TARGET_TOLERANCE_DEGREES = 1.0
 RELEASE_TIMEOUT_SECONDS = 5.0
 FEEDBACK_STALE_SECONDS = 0.75
+VIEWER_COMMAND_LEASE_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class ViewerMotionSettings:
     control_mode: str = "impedance_grasp"
     current: int = 20
     safety_guard_degrees: float = 10.0
+    command_lease_seconds: float = VIEWER_COMMAND_LEASE_SECONDS
 
 
 class ViewerMotionCoordinator:
@@ -47,6 +49,7 @@ class ViewerMotionCoordinator:
         self._released = False
         self._cancelled = False
         self._release_started_at: float | None = None
+        self._last_activity_at: float | None = None
         self._error: str | None = None
         self._settings = ViewerMotionSettings()
         self._thread: threading.Thread | None = None
@@ -71,12 +74,15 @@ class ViewerMotionCoordinator:
     def set_settings(self, settings: ViewerMotionSettings) -> None:
         if settings.velocity_degrees_per_second <= 0:
             raise ValueError("Viewer motion velocity must be positive")
+        if settings.command_lease_seconds <= 0:
+            raise ValueError("Viewer command lease must be positive")
         with self._condition:
             self._settings = settings
 
     def begin_dashboard_motion(self, label: str) -> str:
         owner = f"dashboard:{label}"
         with self._condition:
+            self._reap_finished_viewer_locked()
             if self._owner is not None:
                 raise ZCANException(f"Motion is busy: {self._owner}")
             self._owner = owner
@@ -100,6 +106,7 @@ class ViewerMotionCoordinator:
         self._require_fresh_feedback(canonical)
 
         with self._condition:
+            self._reap_finished_viewer_locked()
             if sequence <= self._last_sequence:
                 raise ValueError("Stale viewer drag sequence")
             if self._owner is not None:
@@ -111,6 +118,7 @@ class ViewerMotionCoordinator:
             self._released = False
             self._cancelled = False
             self._release_started_at = None
+            self._last_activity_at = time.monotonic()
             self._error = None
             settings = self._settings
             self._apply_guard(settings)
@@ -120,7 +128,11 @@ class ViewerMotionCoordinator:
                 name=f"DexHandViewerDrag-{canonical}",
                 daemon=True,
             )
-            self._thread.start()
+            try:
+                self._thread.start()
+            except Exception:
+                self._clear_viewer_owner_locked()
+                raise
             return self._status_locked()
 
     def update_drag(self, joint: str, target_deg: float, sequence: int) -> dict[str, Any]:
@@ -135,6 +147,7 @@ class ViewerMotionCoordinator:
             self._validate_active_drag(canonical, sequence)
             self._last_sequence = sequence
             self._cancelled = True
+            self._last_activity_at = time.monotonic()
             self._condition.notify_all()
             return self._status_locked()
 
@@ -168,6 +181,7 @@ class ViewerMotionCoordinator:
             self._validate_active_drag(canonical, sequence)
             self._last_sequence = sequence
             self._target = target
+            self._last_activity_at = time.monotonic()
             if released:
                 self._released = True
                 self._release_started_at = time.monotonic()
@@ -196,6 +210,14 @@ class ViewerMotionCoordinator:
                     desired = float(self._target if self._target is not None else last_command)
                     released = self._released
                     release_started_at = self._release_started_at
+                    last_activity_at = self._last_activity_at
+
+                if (
+                    not released
+                    and last_activity_at is not None
+                    and time.monotonic() - last_activity_at > settings.command_lease_seconds
+                ):
+                    return
 
                 if not self.controller.is_connected or not self.controller.is_receiving:
                     raise ZCANException("DexHand disconnected during viewer drag")
@@ -246,12 +268,7 @@ class ViewerMotionCoordinator:
         finally:
             with self._condition:
                 if self._owner == f"viewer:{joint}":
-                    self._owner = None
-                    self._joint = None
-                    self._target = None
-                    self._released = False
-                    self._cancelled = False
-                    self._release_started_at = None
+                    self._clear_viewer_owner_locked()
                     self._condition.notify_all()
 
     def _require_fresh_feedback(self, joint: str) -> None:
@@ -271,6 +288,7 @@ class ViewerMotionCoordinator:
             )
 
     def _status_locked(self) -> dict[str, Any]:
+        self._reap_finished_viewer_locked()
         return {
             "busy": self._owner is not None,
             "owner": self._owner,
@@ -278,6 +296,24 @@ class ViewerMotionCoordinator:
             "target_deg": self._target,
             "error": self._error,
         }
+
+    def _reap_finished_viewer_locked(self) -> None:
+        if (
+            self._owner is not None
+            and self._owner.startswith("viewer:")
+            and (self._thread is None or not self._thread.is_alive())
+        ):
+            self._clear_viewer_owner_locked()
+
+    def _clear_viewer_owner_locked(self) -> None:
+        self._owner = None
+        self._joint = None
+        self._target = None
+        self._released = False
+        self._cancelled = False
+        self._release_started_at = None
+        self._last_activity_at = None
+        self._thread = None
 
     @staticmethod
     def _clamp_angle(value: float) -> float:

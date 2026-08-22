@@ -34,7 +34,7 @@ def run_viewer(hand: str, bridge_host: str, bridge_port: int, bridge_token: str)
         width=1180,
         height=760,
         min_size=(900, 620),
-        background_color="#eef1f3",
+        background_color="#e7eaec",
         js_api=ViewerJavascriptApi(bridge_client),
     )
     try:

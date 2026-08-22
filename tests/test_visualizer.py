@@ -90,6 +90,40 @@ class VisualizerMetadataTests(unittest.TestCase):
         self.assertNotIn("dexhand_controller", source)
         self.assertNotIn("DexHandController", source)
 
+    def test_viewer_ui_defaults_to_hidden_labels_and_exposes_compatibility_api(self) -> None:
+        web_root = Path(__file__).resolve().parents[1] / "dexhand_visualizer" / "web"
+        markup = (web_root / "index.html").read_text(encoding="utf-8")
+        main_source = (web_root / "main.js").read_text(encoding="utf-8")
+        self.assertIn('id="toggle-labels"', markup)
+        self.assertIn('aria-pressed="false"', markup)
+        self.assertIn('id="board-labels"', markup)
+        self.assertIn('hidden></div>', markup)
+        for name in (
+            "resetView", "fitView", "selectJoint", "setMeasuredAngles",
+            "jointSnapshot", "cameraSnapshot",
+        ):
+            self.assertIn(name, main_source)
+
+    def test_web_modules_keep_bridge_rpc_surface_unchanged(self) -> None:
+        web_root = Path(__file__).resolve().parents[1] / "dexhand_visualizer" / "web"
+        command_source = (web_root / "motion-command.js").read_text(encoding="utf-8")
+        bridge_source = (web_root / "bridge-adapter.js").read_text(encoding="utf-8")
+        combined = command_source + bridge_source
+        for method in ("get_state", "begin_drag", "update_drag", "end_drag", "cancel_drag"):
+            self.assertIn(method, combined)
+
+    def test_camera_and_motor_gestures_use_distinct_hit_roles(self) -> None:
+        web_root = Path(__file__).resolve().parents[1] / "dexhand_visualizer" / "web"
+        renderer_source = (web_root / "hand-renderer.js").read_text(encoding="utf-8")
+        interaction_source = (web_root / "interaction-controller.js").read_text(encoding="utf-8")
+        self.assertIn('hit.userData.role = "marker"', renderer_source)
+        self.assertIn('userData.role = "gizmo"', renderer_source)
+        self.assertIn('"navigate-camera"', interaction_source)
+        self.assertIn('"command-joint"', interaction_source)
+        self.assertIn('{ capture: true }', interaction_source)
+        self.assertIn("selected gizmo is authoritative", renderer_source)
+        self.assertIn("intersectObject(selectedGizmo", renderer_source)
+
 
 class VisualizerProcessTests(unittest.TestCase):
     def test_build_command_uses_selected_hand(self) -> None:

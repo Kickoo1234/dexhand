@@ -71,11 +71,14 @@ python .\dexhand_gui.py --mode expert --simulate
 ## 3D Hand Viewer
 
 After connecting the Simple Dashboard, use **3D Hand** to open its live companion
-window. Encoder feedback articulates all 12 modeled joints, and each motor marker
-can be selected and dragged to command that joint. Flexion and thumb-rotation
-markers use vertical dragging; finger spread uses horizontal dragging. The amber
-target indicator shows the requested angle while the hand geometry remains tied
-to measured feedback.
+window. Encoder feedback articulates all 12 modeled joints. Subtle motor markers
+identify themselves on hover; selecting one exposes its interaction gizmo,
+linkage highlight, and inspector. The viewport gizmo or inspector target slider
+can command that joint. Clicking a marker selects it, dragging the selected cyan
+gizmo commands it, and dragging a marker or the surrounding viewport remains a
+camera gesture. Flexion and thumb-rotation use vertical dragging, while finger
+spread uses horizontal dragging. Cyan target feedback shows the requested angle
+while the hand geometry remains tied to measured feedback.
 
 The dashboard remains the only CAN owner. It sends guarded viewer commands using
 the selected speed, strength, control mode, and safety preset, and prevents a
@@ -141,6 +144,7 @@ python .\dexhand_wrapper.py --dll ".\dep\zlgcan.dll" scan
 - `dexhand_protocol.py`: protocol constants, board/joint mapping, encoders, decoders
 - `dexhand_transport.py`: ZLG CAN-FD `ctypes` transport
 - `dexhand_controller.py`: guarded high-level controller and background receive
+- `dexhand_diagnostics.py`: fault correlation and copyable telemetry snapshots
 - `dexhand_calibration.py`: conservative single-joint calibration sweeps
 - `dexhand_cli.py`: command-line interface
 - `dexhand_wrapper.py`: compatibility facade that re-exports the public API
@@ -164,6 +168,20 @@ Left hand boards:
 ```
 
 Right hand boards are expected at `0x07` through `0x0C` with the same joint order.
+
+## Diagnostics
+
+The Simple Dashboard writes an automatic diagnostic snapshot into Activity when
+the hand reports an error or warning. The snapshot correlates the raw fault frame
+with the affected board's latest feedback and last successfully transmitted
+command. It includes feedback age, angle, raw position, velocity, current,
+encoder/error fields, touch/temperature values when supplied by the firmware,
+command mode, enable mask, target delta, speed, current, payload, motion owner,
+connection state, configured safety limits, and the 20 most recent fault/warning
+frames.
+
+Use **Copy Diagnostics** in the Activity header to copy a full six-board report
+for issue reports. This is read-only and does not issue additional CAN requests.
 
 ## Named Joint API
 

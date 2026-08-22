@@ -47,6 +47,14 @@ EventCallback = Callable[[DexHandEvent], None]
 
 
 @dataclass(frozen=True)
+class MotionCommandRecord:
+    """The last command successfully transmitted for a physical board."""
+
+    preview: MotorCommandPreview | BroadcastCommandPreview
+    sent_at: float
+
+
+@dataclass(frozen=True)
 class DexHandConnectionConfig:
     dll_path: Path | str = field(default_factory=default_dll_path)
     device_type: int = ZCAN_USBCANFD_200U
@@ -78,6 +86,8 @@ class DexHandController:
         self._state_lock = threading.Lock()
         self._latest_feedback: dict[int, BoardFeedback] = {}
         self._latest_feedback_at: dict[int, float] = {}
+        self._latest_feedback_frames: dict[int, CanFdFrame] = {}
+        self._last_motion_commands: dict[int, MotionCommandRecord] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -540,6 +550,7 @@ class DexHandController:
             tx_flags=self.config.tx_flags,
         )
         can.transmit(preview.frame)
+        self._record_motion_command(preview)
         return preview
 
     def send_previewed_motor_command(self, preview: MotorCommandPreview) -> None:
@@ -588,6 +599,7 @@ class DexHandController:
                 f"limit={self.config.motion_max_current}mA"
             )
         can.transmit(preview.frame)
+        self._record_motion_command(preview)
 
     def start_background_receive(
         self,
@@ -648,6 +660,34 @@ class DexHandController:
         with self._state_lock:
             return self._latest_feedback_at.get(board_id)
 
+    def get_latest_feedback_frame(self, board_id: int) -> Optional[CanFdFrame]:
+        """Return the raw CAN-FD frame backing a board's newest feedback."""
+        with self._state_lock:
+            return self._latest_feedback_frames.get(board_id)
+
+    def get_last_motion_command(self, board_id: int) -> Optional[MotionCommandRecord]:
+        """Return the newest command actually transmitted for ``board_id``."""
+        with self._state_lock:
+            return self._last_motion_commands.get(board_id)
+
+    def _record_motion_command(
+        self,
+        preview: MotorCommandPreview | BroadcastCommandPreview,
+    ) -> None:
+        record = MotionCommandRecord(preview=preview, sent_at=time.monotonic())
+        if isinstance(preview, MotorCommandPreview):
+            board_ids = (preview.board_id,)
+        else:
+            board_ids = tuple(
+                {
+                    resolve_joint(joint, preview.hand).board_id
+                    for joint in preview.enabled_joints
+                }
+            )
+        with self._state_lock:
+            for board_id in board_ids:
+                self._last_motion_commands[board_id] = record
+
     def _receive_loop(
         self,
         timeout_ms: int,
@@ -663,6 +703,7 @@ class DexHandController:
                         with self._state_lock:
                             self._latest_feedback[event.board_id] = event.feedback
                             self._latest_feedback_at[event.board_id] = time.monotonic()
+                            self._latest_feedback_frames[event.board_id] = frame
                     self._event_queue.put(event)
                     if callback is not None:
                         callback(event)

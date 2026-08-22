@@ -59,6 +59,22 @@ class ControllerSafetyGuardTests(unittest.TestCase):
         self.controller.send_previewed_motor_command(preview)
 
         self.assertEqual(self.fake_can.transmitted, [preview.frame])
+        record = self.controller.get_last_motion_command(0x03)
+        self.assertIsNotNone(record)
+        assert record is not None
+        self.assertEqual(record.preview, preview)
+
+    def test_rejected_preview_does_not_replace_last_command(self) -> None:
+        accepted = self._preview()
+        self.controller.send_previewed_motor_command(accepted)
+
+        with self.assertRaisesRegex(ZCANException, "current exceeds"):
+            self.controller.send_previewed_motor_command(self._preview(current=60))
+
+        record = self.controller.get_last_motion_command(0x03)
+        self.assertIsNotNone(record)
+        assert record is not None
+        self.assertEqual(record.preview, accepted)
 
     def test_requires_background_receive(self) -> None:
         self.controller._receive_thread = None
