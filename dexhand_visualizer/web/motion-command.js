@@ -28,12 +28,26 @@ export class MotionCommandController {
       return this.active;
     }
     if (this.active) throw new Error("Another viewer command is already active");
-    if (!this.state.canCommand(joint)) {
+    const staged = this.state.interactionMode === "stage";
+    if (staged ? !this.state.canStage(joint) : !this.state.canCommand(joint)) {
       throw new Error(this.state.commandDisabledReason(joint));
     }
     const measured = this.state.measured.get(joint);
-    const session = { joint, source, startAngle: measured, target: measured, startPromise: null };
+    const startAngle = staged ? (this.state.stagedTarget(joint) ?? measured) : measured;
+    const session = {
+      joint,
+      source,
+      kind: staged ? "stage" : "live",
+      startAngle,
+      target: startAngle,
+      originalStagedTarget: this.state.stagedTargets.get(joint) ?? null,
+      startPromise: null,
+    };
     this.active = session;
+    if (staged) {
+      this.state.setStageDraft(joint, startAngle);
+      return session;
+    }
     session.startPromise = this.api.begin_drag(joint, this.nextSequence());
     try {
       await session.startPromise;
@@ -52,6 +66,10 @@ export class MotionCommandController {
     const entry = this.state.byJoint.get(this.active.joint);
     const target = clampTarget(value, entry?.limits);
     this.active.target = target;
+    if (this.active.kind === "stage") {
+      this.state.setStageDraft(this.active.joint, target);
+      return target;
+    }
     this.state.setTarget(this.active.joint, target);
     this.queueUpdate();
     return target;
@@ -105,7 +123,23 @@ export class MotionCommandController {
       this.timer = null;
     }
     const { joint, target } = this.active;
+    const kind = this.active.kind;
+    const originalStagedTarget = this.active.originalStagedTarget;
     this.active = null;
+    if (kind === "stage") {
+      try {
+        const response = await this.api.stage_target(joint, target);
+        this.state.clearStageDraft(joint);
+        this.state.applyStagedAction(response.staged_action);
+      } catch (error) {
+        this.state.clearStageDraft(joint);
+        if (Number.isFinite(originalStagedTarget)) {
+          this.state.stagedTargets.set(joint, originalStagedTarget);
+        }
+        this.onError(error);
+      }
+      return;
+    }
     await this.sendChain;
     try {
       await this.api.end_drag(joint, target, this.nextSequence());
@@ -123,7 +157,12 @@ export class MotionCommandController {
       this.timer = null;
     }
     const { joint } = this.active;
+    const kind = this.active.kind;
     this.active = null;
+    if (kind === "stage") {
+      this.state.clearStageDraft(joint);
+      return;
+    }
     await this.sendChain;
     try {
       await this.api.cancel_drag(joint, this.nextSequence());
@@ -137,5 +176,43 @@ export class MotionCommandController {
   nextSequence() {
     this.sequence += 1;
     return this.sequence;
+  }
+
+  async removeStaged(joint) {
+    try {
+      const response = await this.api.remove_staged_target(joint);
+      this.state.clearStageDraft(joint);
+      this.state.applyStagedAction(response.staged_action);
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+
+  async clearStaged() {
+    try {
+      const response = await this.api.clear_staged_action();
+      this.state.stageDrafts.clear();
+      this.state.applyStagedAction(response.staged_action);
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+
+  async runStaged() {
+    try {
+      const response = await this.api.run_staged_action();
+      this.state.applyStagedAction(response.staged_action);
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+
+  async stopStaged() {
+    try {
+      const response = await this.api.stop_staged_action();
+      this.state.applyStagedAction(response.staged_action);
+    } catch (error) {
+      this.onError(error);
+    }
   }
 }

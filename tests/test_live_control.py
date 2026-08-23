@@ -3,6 +3,7 @@ import time
 import unittest
 from dataclasses import dataclass
 
+from dexhand_actions import DashboardMotionGate, StagedActionCoordinator, StagedRunSettings
 from dexhand_live_control import ViewerControlService, ViewerMotionSettings
 from dexhand_simulation import SimulatedDexHandController
 from dexhand_protocol import all_joint_names, resolve_joint
@@ -135,6 +136,28 @@ class ViewerControlTests(unittest.TestCase):
         self.assertIsNone(self.service.motion.active_owner)
         owner = self.service.motion.begin_dashboard_motion("clear errors")
         self.service.motion.end_dashboard_motion(owner)
+
+    def test_staged_target_rpc_updates_shared_action_without_live_command(self) -> None:
+        staged = StagedActionCoordinator(DashboardMotionGate())
+        staged.set_settings(StagedRunSettings("impedance_grasp", 20.0, 20, 45.0))
+        service = ViewerControlService(
+            self.controller,
+            "left",
+            ("index_mcp",),
+            staged_actions=staged,
+        )
+
+        response = service.dispatch(
+            {"method": "stage_target", "params": {"joint": "index_mcp", "target_deg": 35.0}}
+        )
+
+        self.assertEqual(response["staged_action"]["targets"][0]["joint"], "index_mcp")
+        self.assertEqual(response["staged_action"]["targets"][0]["target_deg"], 35.0)
+        self.assertEqual(self.controller.commands, [])
+
+        polled = service.get_state()["staged_action"]
+        self.assertEqual(polled["targets"][0]["joint"], "index_mcp")
+        self.assertEqual(staged.snapshot("left").targets[0][0], "ff_mcp")
 
 
 class SimulatedViewerIntegrationTests(unittest.TestCase):

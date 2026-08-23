@@ -153,6 +153,116 @@ test("cancel uses the existing cancel RPC and clears the local target", async ()
   assert.equal(state.targets.has("index_mcp"), false);
 });
 
+test("stage mode previews locally and commits without live drag RPCs", async () => {
+  const calls = [];
+  const state = liveState();
+  state.applyStagedAction({
+    targets: [], phase: "idle", editable: true, can_run: false, can_stop: false,
+  });
+  state.setInteractionMode("stage");
+  const api = {
+    begin_drag: async (...args) => calls.push(["begin", ...args]),
+    update_drag: async (...args) => calls.push(["update", ...args]),
+    end_drag: async (...args) => calls.push(["end", ...args]),
+    cancel_drag: async (...args) => calls.push(["cancel", ...args]),
+    stage_target: async (joint, target) => {
+      calls.push(["stage", joint, target]);
+      return { staged_action: {
+        targets: [{ joint, target_deg: target, measured_deg: 22, delta_deg: target - 22 }],
+        phase: "idle", editable: true, can_run: true, can_stop: false,
+      } };
+    },
+  };
+  const commands = new MotionCommandController(api, state, { now: () => 100 });
+
+  await commands.begin("index_mcp", "viewport");
+  commands.update(36);
+  assert.equal(state.poseAngle("index_mcp"), 36);
+  await commands.commit();
+
+  assert.deepEqual(calls, [["stage", "index_mcp", 36]]);
+  assert.equal(state.stagedTargets.get("index_mcp"), 36);
+  assert.equal(state.measured.get("index_mcp"), 22);
+});
+
+test("stage cancellation restores measured preview without bridge mutation", async () => {
+  const calls = [];
+  const state = liveState();
+  state.applyStagedAction({ targets: [], phase: "idle", editable: true });
+  state.setInteractionMode("stage");
+  const commands = new MotionCommandController({
+    stage_target: async (...args) => calls.push(args),
+  }, state);
+  await commands.begin("index_mcp");
+  commands.update(44);
+  await commands.cancel();
+  assert.equal(state.poseAngle("index_mcp"), 22);
+  assert.deepEqual(calls, []);
+});
+
+test("stage editing is disabled when the bridge reports a hardware error", () => {
+  const state = liveState();
+  state.applyStagedAction({ targets: [], phase: "idle", editable: true });
+  state.setInteractionMode("stage");
+  state.applyBridgeState({
+    connected: true,
+    receiving: true,
+    busy: false,
+    owner: null,
+    error: "Motor parameter fault",
+    joints: { index_mcp: { measured_deg: 22, status: "measured" } },
+    staged_action: { targets: [], phase: "idle", editable: true },
+  });
+  assert.equal(state.canStage("index_mcp"), false);
+  assert.equal(state.commandDisabledReason("index_mcp"), "Motor parameter fault");
+});
+
+test("action controls use staged RPCs and apply shared run state", async () => {
+  const calls = [];
+  const state = liveState();
+  state.applyStagedAction({
+    targets: [{ joint: "index_mcp", target_deg: 35, measured_deg: 22, delta_deg: 13 }],
+    phase: "idle", editable: true, can_run: true, can_stop: false,
+  });
+  const response = (phase, overrides = {}) => ({ staged_action: {
+    targets: [{ joint: "index_mcp", target_deg: 35, measured_deg: 22, delta_deg: 13 }],
+    phase,
+    editable: phase !== "running",
+    can_run: false,
+    can_stop: phase === "running",
+    ...overrides,
+  } });
+  const commands = new MotionCommandController({
+    remove_staged_target: async (joint) => {
+      calls.push(["remove", joint]);
+      return response("idle", { targets: [], editable: true });
+    },
+    clear_staged_action: async () => {
+      calls.push(["clear"]);
+      return response("idle", { targets: [], editable: true });
+    },
+    run_staged_action: async () => {
+      calls.push(["run"]);
+      return response("running");
+    },
+    stop_staged_action: async () => {
+      calls.push(["stop"]);
+      return response("stopping", { editable: false, can_stop: false });
+    },
+  }, state);
+
+  await commands.removeStaged("index_mcp");
+  assert.equal(state.stagedTargets.has("index_mcp"), false);
+  await commands.clearStaged();
+  state.applyStagedAction(response("idle", { editable: true, can_run: true }).staged_action);
+  await commands.runStaged();
+  assert.equal(state.stagedAction.phase, "running");
+  assert.equal(state.interactionMode, "stage");
+  await commands.stopStaged();
+  assert.equal(state.stagedAction.phase, "stopping");
+  assert.deepEqual(calls, [["remove", "index_mcp"], ["clear"], ["run"], ["stop"]]);
+});
+
 test("marker drags navigate while only selected gizmo drags command joints", () => {
   assert.equal(pointerIntent("marker", 2), "select-marker");
   assert.equal(pointerIntent("marker", 12), "navigate-camera");

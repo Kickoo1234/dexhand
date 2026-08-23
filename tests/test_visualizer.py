@@ -100,16 +100,21 @@ class VisualizerMetadataTests(unittest.TestCase):
         self.assertIn('hidden></div>', markup)
         for name in (
             "resetView", "fitView", "selectJoint", "setMeasuredAngles",
-            "jointSnapshot", "cameraSnapshot",
+            "jointSnapshot", "cameraSnapshot", "setInteractionMode",
+            "stagedActionSnapshot",
         ):
             self.assertIn(name, main_source)
 
-    def test_web_modules_keep_bridge_rpc_surface_unchanged(self) -> None:
+    def test_web_modules_keep_live_rpcs_and_add_staged_action_surface(self) -> None:
         web_root = Path(__file__).resolve().parents[1] / "dexhand_visualizer" / "web"
         command_source = (web_root / "motion-command.js").read_text(encoding="utf-8")
         bridge_source = (web_root / "bridge-adapter.js").read_text(encoding="utf-8")
         combined = command_source + bridge_source
-        for method in ("get_state", "begin_drag", "update_drag", "end_drag", "cancel_drag"):
+        for method in (
+            "get_state", "begin_drag", "update_drag", "end_drag", "cancel_drag",
+            "stage_target", "remove_staged_target", "clear_staged_action",
+            "run_staged_action", "stop_staged_action",
+        ):
             self.assertIn(method, combined)
 
     def test_camera_and_motor_gestures_use_distinct_hit_roles(self) -> None:

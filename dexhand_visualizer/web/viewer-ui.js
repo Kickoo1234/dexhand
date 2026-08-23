@@ -11,6 +11,7 @@ export class ViewerUI {
     this.commands = commands;
     this.onError = onError;
     this.sliderSession = null;
+    this.activeTab = "joint";
     this.labelsVisible = false;
     this.boardLabels = [];
 
@@ -31,15 +32,69 @@ export class ViewerUI {
       tooltip: document.querySelector("#joint-tooltip"),
       labels: document.querySelector("#board-labels"),
       labelsButton: document.querySelector("#toggle-labels"),
+      liveMode: document.querySelector("#mode-live"),
+      stageMode: document.querySelector("#mode-stage"),
+      previewBadge: document.querySelector("#preview-badge"),
+      jointTab: document.querySelector("#tab-joint"),
+      actionTab: document.querySelector("#tab-action"),
+      jointPanel: document.querySelector("#joint-panel"),
+      actionPanel: document.querySelector("#action-panel"),
+      actionCount: document.querySelector("#action-count"),
+      targetReadoutLabel: document.querySelector("#target-readout-label"),
+      stageSelected: document.querySelector("#stage-selected"),
+      removeSelectedStage: document.querySelector("#remove-selected-stage"),
+      actionRows: document.querySelector("#action-rows"),
+      actionEmpty: document.querySelector("#action-empty"),
+      actionSettings: document.querySelector("#action-settings"),
+      actionStatus: document.querySelector("#action-status"),
+      clearStaged: document.querySelector("#clear-staged"),
+      runStaged: document.querySelector("#run-staged"),
+      stopStaged: document.querySelector("#stop-staged"),
     };
 
     document.querySelector("#reset-view").addEventListener("click", () => renderer.resetView(true));
     document.querySelector("#fit-view").addEventListener("click", () => renderer.fitView(true));
     this.elements.labelsButton.addEventListener("click", () => this.toggleLabels());
+    this.bindStaging();
     this.bindSlider();
     this.buildBoardLabels();
     this.unsubscribe = state.subscribe(() => this.render());
     this.render();
+  }
+
+  bindStaging() {
+    this.elements.liveMode.addEventListener("click", () => this.switchMode("live"));
+    this.elements.stageMode.addEventListener("click", () => this.switchMode("stage"));
+    this.elements.jointTab.addEventListener("click", () => this.switchTab("joint"));
+    this.elements.actionTab.addEventListener("click", () => this.switchTab("action"));
+    this.elements.stageSelected.addEventListener("click", async () => {
+      const joint = this.state.selectedJoint;
+      if (!joint || this.commands.isActive) return;
+      try {
+        await this.commands.begin(joint, "stage-button");
+        this.commands.update(Number(this.elements.slider.value));
+        await this.commands.commit();
+      } catch (error) {
+        this.onError(error);
+      }
+    });
+    this.elements.removeSelectedStage.addEventListener("click", () => {
+      if (this.state.selectedJoint) this.commands.removeStaged(this.state.selectedJoint);
+    });
+    this.elements.clearStaged.addEventListener("click", () => this.commands.clearStaged());
+    this.elements.runStaged.addEventListener("click", () => this.commands.runStaged());
+    this.elements.stopStaged.addEventListener("click", () => this.commands.stopStaged());
+  }
+
+  async switchMode(mode) {
+    if (this.commands.isActive) await this.commands.cancel();
+    if (mode === "live" && !this.state.stagedAction.editable) return;
+    this.state.setInteractionMode(mode);
+  }
+
+  switchTab(tab) {
+    this.activeTab = tab === "action" ? "action" : "joint";
+    this.renderTabs();
   }
 
   bindSlider() {
@@ -147,8 +202,18 @@ export class ViewerUI {
 
   render() {
     this.renderStatus();
+    this.renderTabs();
     this.renderInspector();
+    this.renderAction();
     this.updateOverlays();
+  }
+
+  renderTabs() {
+    const action = this.activeTab === "action";
+    this.elements.jointTab.setAttribute("aria-selected", String(!action));
+    this.elements.actionTab.setAttribute("aria-selected", String(action));
+    this.elements.jointPanel.hidden = action;
+    this.elements.actionPanel.hidden = !action;
   }
 
   renderStatus() {
@@ -180,11 +245,16 @@ export class ViewerUI {
       slider.value = "0";
       this.elements.sliderValue.textContent = "\u2014";
       this.elements.sliderHint.textContent = "Select a joint in the viewport";
+      this.elements.stageSelected.hidden = this.state.interactionMode !== "stage";
+      this.elements.removeSelectedStage.hidden = this.state.interactionMode !== "stage";
+      this.elements.stageSelected.disabled = true;
+      this.elements.removeSelectedStage.disabled = true;
       return;
     }
 
     const measured = this.state.measured.get(joint);
-    const target = this.state.targets.get(joint);
+    const stagedMode = this.state.interactionMode === "stage";
+    const target = stagedMode ? this.state.stagedTarget(joint) : this.state.targets.get(joint);
     const [minimum, maximum] = entry.limits || [0, 100];
     const sliderValue = Number.isFinite(target) ? target : measured;
     this.elements.selectionName.textContent = entry.label;
@@ -193,6 +263,7 @@ export class ViewerUI {
     this.elements.joint.textContent = entry.jointLabel;
     this.elements.measured.textContent = formatAngle(measured);
     this.elements.target.textContent = formatAngle(target);
+    this.elements.targetReadoutLabel.textContent = stagedMode ? "STAGED" : "TARGET";
     this.elements.limits.textContent = `${formatAngle(minimum)} \u2013 ${formatAngle(maximum)}`;
     slider.min = String(minimum);
     slider.max = String(maximum);
@@ -200,10 +271,71 @@ export class ViewerUI {
     if (!this.sliderSession && Number.isFinite(sliderValue)) slider.value = String(sliderValue);
     this.elements.sliderValue.textContent = formatAngle(Number(slider.value));
     slider.disabled = (
-      (!this.state.canCommand(joint) && this.commands.active?.joint !== joint)
+      (!(stagedMode ? this.state.canStage(joint) : this.state.canCommand(joint))
+        && this.commands.active?.joint !== joint)
       || Boolean(this.commands.active && this.commands.active.source !== "inspector")
     );
     this.elements.sliderHint.textContent = this.state.commandDisabledReason(joint);
+    this.elements.stageSelected.hidden = !stagedMode;
+    this.elements.removeSelectedStage.hidden = !stagedMode;
+    this.elements.stageSelected.disabled = slider.disabled;
+    this.elements.stageSelected.textContent = this.state.stagedTargets.has(joint)
+      ? "Update Action"
+      : "Add to Action";
+    this.elements.removeSelectedStage.disabled = (
+      !this.state.stagedTargets.has(joint) || !this.state.stagedAction.editable
+    );
+  }
+
+  renderAction() {
+    const staged = this.state.stagedAction;
+    const targets = staged.targets || [];
+    const stagedMode = this.state.interactionMode === "stage";
+    this.viewer.dataset.interactionMode = this.state.interactionMode;
+    this.elements.liveMode.setAttribute("aria-pressed", String(!stagedMode));
+    this.elements.stageMode.setAttribute("aria-pressed", String(stagedMode));
+    this.elements.liveMode.disabled = !staged.editable;
+    this.elements.stageMode.disabled = !staged.editable;
+    this.elements.previewBadge.hidden = !stagedMode;
+    this.elements.actionCount.textContent = String(targets.length);
+    this.elements.actionRows.replaceChildren();
+    for (const target of targets) {
+      const entry = this.state.byJoint.get(target.joint);
+      const row = document.createElement("tr");
+      if (target.joint === this.state.selectedJoint) row.classList.add("selected");
+      row.tabIndex = 0;
+      row.innerHTML = `<td>${entry?.label || target.joint}</td>`
+        + `<td>${formatNumber(target.target_deg)}</td>`
+        + `<td>${formatNumber(target.measured_deg)}</td>`
+        + `<td>${formatSigned(target.delta_deg)}</td>`;
+      const select = () => {
+        this.state.select(target.joint);
+        this.state.setInteractionMode("stage");
+        this.switchTab("joint");
+        this.renderer.focusJoint?.(target.joint, true);
+      };
+      row.addEventListener("click", select);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") select();
+      });
+      this.elements.actionRows.appendChild(row);
+    }
+    this.elements.actionEmpty.hidden = targets.length > 0;
+    const settings = staged.settings;
+    this.elements.actionSettings.textContent = settings
+      ? `${settings.control_mode} · ${formatNumber(settings.velocity_degrees_per_second)} deg/s · `
+        + `${settings.current} mA · guard ${formatNumber(settings.safety_guard_degrees)}°`
+      : "Settings unavailable";
+    const status = staged.error
+      || (staged.phase === "running" ? `Running from ${staged.initiator || "dashboard"}` : null)
+      || (staged.phase === "stopping" ? "Stopping and relaxing affected boards" : null)
+      || staged.disabled_reason
+      || (staged.phase === "completed" ? "Step complete; targets retained" : "Ready to run");
+    this.elements.actionStatus.textContent = status;
+    this.elements.actionStatus.dataset.state = staged.error ? "error" : staged.phase;
+    this.elements.clearStaged.disabled = !staged.editable || targets.length === 0;
+    this.elements.runStaged.disabled = !staged.can_run;
+    this.elements.stopStaged.disabled = !staged.can_stop;
   }
 
   updateOverlays() {
@@ -234,4 +366,12 @@ export class ViewerUI {
 
 function formatAngle(value) {
   return Number.isFinite(value) ? `${Number(value).toFixed(1)}\u00B0` : "\u2014";
+}
+
+function formatNumber(value) {
+  return Number.isFinite(value) ? Number(value).toFixed(1) : "—";
+}
+
+function formatSigned(value) {
+  return Number.isFinite(value) ? `${Number(value) >= 0 ? "+" : ""}${Number(value).toFixed(1)}` : "—";
 }

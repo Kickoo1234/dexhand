@@ -46,36 +46,73 @@
 
     <aside id="selection" class="inspector" aria-live="polite">
       <div class="inspector-header">
-        <div class="inspector-kicker">JOINT INSPECTOR</div>
-        <div id="selection-name" class="selection-name">No selection</div>
+        <div class="inspector-title-row">
+          <div>
+            <div class="inspector-kicker">ROBOT CONTROL</div>
+            <div id="selection-name" class="selection-name">No selection</div>
+          </div>
+          <div class="interaction-toggle" role="group" aria-label="Interaction mode">
+            <button id="mode-live" type="button" aria-pressed="true">Live</button>
+            <button id="mode-stage" type="button" aria-pressed="false">Stage</button>
+          </div>
+        </div>
+        <div id="preview-badge" class="preview-badge" hidden>STAGED PREVIEW</div>
       </div>
 
-      <dl class="property-grid">
-        <div><dt>Motor ID</dt><dd id="selection-motor">&mdash;</dd></div>
-        <div><dt>Finger</dt><dd id="selection-finger">&mdash;</dd></div>
-        <div><dt>Joint</dt><dd id="selection-joint">&mdash;</dd></div>
-        <div><dt>Limits</dt><dd id="selection-limits">&mdash;</dd></div>
-      </dl>
-
-      <div class="angle-readouts">
-        <div>
-          <span>MEASURED</span>
-          <strong id="selection-measured">&mdash;</strong>
-        </div>
-        <div>
-          <span>TARGET</span>
-          <strong id="selection-target">&mdash;</strong>
-        </div>
+      <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+        <button id="tab-joint" type="button" role="tab" aria-selected="true" aria-controls="joint-panel">Joint</button>
+        <button id="tab-action" type="button" role="tab" aria-selected="false" aria-controls="action-panel">Action <span id="action-count">0</span></button>
       </div>
 
-      <div class="target-control">
-        <div class="target-control-header">
-          <label for="target-slider">Target angle</label>
-          <output id="target-slider-value" for="target-slider">&mdash;</output>
+      <section id="joint-panel" role="tabpanel" aria-labelledby="tab-joint">
+        <dl class="property-grid">
+          <div><dt>Motor ID</dt><dd id="selection-motor">&mdash;</dd></div>
+          <div><dt>Finger</dt><dd id="selection-finger">&mdash;</dd></div>
+          <div><dt>Joint</dt><dd id="selection-joint">&mdash;</dd></div>
+          <div><dt>Limits</dt><dd id="selection-limits">&mdash;</dd></div>
+        </dl>
+
+        <div class="angle-readouts">
+          <div>
+            <span>MEASURED</span>
+            <strong id="selection-measured">&mdash;</strong>
+          </div>
+          <div>
+            <span id="target-readout-label">TARGET</span>
+            <strong id="selection-target">&mdash;</strong>
+          </div>
         </div>
-        <input id="target-slider" type="range" min="0" max="100" step="0.1" value="0" disabled>
-        <div id="target-slider-hint" class="control-hint">Select a joint in the viewport</div>
-      </div>
+
+        <div class="target-control">
+          <div class="target-control-header">
+            <label for="target-slider">Target angle</label>
+            <output id="target-slider-value" for="target-slider">&mdash;</output>
+          </div>
+          <input id="target-slider" type="range" min="0" max="100" step="0.1" value="0" disabled>
+          <div id="target-slider-hint" class="control-hint">Select a joint in the viewport</div>
+          <div class="stage-joint-actions">
+            <button id="stage-selected" type="button">Add to Action</button>
+            <button id="remove-selected-stage" type="button">Remove</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="action-panel" role="tabpanel" aria-labelledby="tab-action" hidden>
+        <div class="action-table-wrap">
+          <table class="action-table">
+            <thead><tr><th>Joint</th><th>Target</th><th>Live</th><th>Delta</th></tr></thead>
+            <tbody id="action-rows"></tbody>
+          </table>
+          <div id="action-empty" class="action-empty">No joints staged</div>
+        </div>
+        <div id="action-settings" class="action-settings">Settings unavailable</div>
+        <div id="action-status" class="action-status">Stage at least one joint</div>
+        <div class="action-controls">
+          <button id="clear-staged" type="button">Clear</button>
+          <button id="run-staged" type="button" class="primary">Run Step</button>
+          <button id="stop-staged" type="button" class="danger" disabled>Stop</button>
+        </div>
+      </section>
     </aside>
 
     <div id="connection-detail" class="connection-detail" role="status">
@@ -84,6 +121,6 @@
     <div id="joint-tooltip" class="joint-tooltip" role="tooltip" hidden></div>
     <div id="board-labels" class="board-labels" aria-hidden="true" hidden></div>
   </main>
-  <script type="module" src="./main.js?v=robotics-ui-1"></script>
+  <script type="module" src="./main.js?v=robotics-ui-2"></script>
 </body>
 </html>

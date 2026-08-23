@@ -144,3 +144,18 @@ class ViewerJavascriptApi:
 
     def cancel_drag(self, joint: str, sequence: int) -> dict[str, Any]:
         return self._client.call("cancel_drag", joint=joint, sequence=sequence)
+
+    def stage_target(self, joint: str, target_deg: float) -> dict[str, Any]:
+        return self._client.call("stage_target", joint=joint, target_deg=target_deg)
+
+    def remove_staged_target(self, joint: str) -> dict[str, Any]:
+        return self._client.call("remove_staged_target", joint=joint)
+
+    def clear_staged_action(self) -> dict[str, Any]:
+        return self._client.call("clear_staged_action")
+
+    def run_staged_action(self) -> dict[str, Any]:
+        return self._client.call("run_staged_action")
+
+    def stop_staged_action(self) -> dict[str, Any]:
+        return self._client.call("stop_staged_action")

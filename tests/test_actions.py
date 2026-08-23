@@ -1,3 +1,4 @@
+import threading
 import time
 import unittest
 
@@ -5,6 +6,7 @@ from dexhand_actions import (
     DashboardMotionGate,
     MotionBusyError,
     OneStepAction,
+    StagedActionCoordinator,
     StagedRunSettings,
     execute_one_step_action,
     preflight_one_step_action,
@@ -79,6 +81,98 @@ class DashboardMotionGateTests(unittest.TestCase):
         lease.request_cancel("motor_fault")
 
         self.assertEqual(lease.cancel_reason, "motor_fault")
+
+
+class _CoordinatorController:
+    is_connected = True
+    is_receiving = True
+
+    def __init__(self) -> None:
+        self.config = DexHandConnectionConfig(motion_max_angle_delta=45.0, motion_max_current=50)
+        self.feedback = BoardFeedback(
+            0x03,
+            MotorFeedback(0, 0, 0, 10.0),
+            MotorFeedback(0, 0, 0, 0.0),
+        )
+        self.feedback_at = time.monotonic()
+        self.started = threading.Event()
+        self.relaxed = []
+
+    def get_latest_feedback(self, board_id):
+        return self.feedback if board_id == 0x03 else None
+
+    def get_latest_feedback_timestamp(self, board_id):
+        return self.feedback_at if board_id == 0x03 else None
+
+    def get_latest_joint_feedback(self, joint, hand):
+        return self.feedback.motor1
+
+    def send_joint_trajectory(self, **kwargs):
+        self.started.set()
+        kwargs["cancel_event"].wait(1.0)
+        return []
+
+    def relax_boards(self, board_ids):
+        self.relaxed.extend(board_ids)
+        return [type("Preview", (), {"board_id": board_id})() for board_id in board_ids]
+
+
+class _ViewerMotion:
+    def __init__(self) -> None:
+        self.ended = []
+
+    def begin_dashboard_motion(self, label):
+        return f"dashboard:{label}"
+
+    def end_dashboard_motion(self, owner):
+        self.ended.append(owner)
+
+
+class StagedActionCoordinatorTests(unittest.TestCase):
+    def test_preflight_failure_is_exposed_without_locking_the_editor(self) -> None:
+        coordinator = StagedActionCoordinator(DashboardMotionGate())
+        coordinator.set_settings(StagedRunSettings("impedance_grasp", 20.0, 20, 45.0))
+        controller = _CoordinatorController()
+
+        with self.assertRaisesRegex(ValueError, "Stage at least one joint"):
+            coordinator.start(controller, "left", initiator="viewer")
+
+        state = coordinator.state(controller, "left")
+        self.assertEqual(state["phase"], "error")
+        self.assertIn("Stage at least one joint", state["error"])
+        self.assertTrue(state["editable"])
+
+    def test_shared_run_locks_edits_and_user_stop_relaxes(self) -> None:
+        gate = DashboardMotionGate()
+        events = []
+        coordinator = StagedActionCoordinator(gate, lambda event, payload: events.append(event))
+        coordinator.set_settings(StagedRunSettings("impedance_grasp", 20.0, 20, 45.0))
+        coordinator.upsert("index_dip", 20.0, "left", "viewer")
+        controller = _CoordinatorController()
+        viewer_motion = _ViewerMotion()
+
+        coordinator.start(
+            controller,
+            "left",
+            initiator="viewer",
+            viewer_motion=viewer_motion,
+        )
+        self.assertTrue(controller.started.wait(0.5))
+        state = coordinator.state(controller, "left")
+        self.assertFalse(state["editable"])
+        self.assertEqual(state["initiator"], "viewer")
+        with self.assertRaisesRegex(MotionBusyError, "locked"):
+            coordinator.upsert("index_dip", 25.0, "left", "dashboard")
+
+        self.assertTrue(coordinator.stop_viewer_run())
+        deadline = time.monotonic() + 1.0
+        while coordinator.is_running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(coordinator.is_running)
+        self.assertEqual(controller.relaxed, [0x03])
+        self.assertIn("started", events)
+        self.assertIn("finished", events)
+        self.assertEqual(viewer_motion.ended, ["dashboard:Staged action"])
 
 
 class _RunController:

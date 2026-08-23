@@ -86,6 +86,14 @@ viewer drag from overlapping a dashboard trajectory. Closing the viewer,
 disconnecting, changing the selected hand, losing feedback, or encountering a
 motor error stops the interactive command stream.
 
+Use the inspector's **Live / Stage** switch to choose whether a gizmo drag sends
+an immediate guarded motor command or only edits the shared one-step action.
+Stage mode previews every staged target on the model without moving hardware.
+The **Action** tab shows the same Joint/Target/Live/Delta list as the Simple
+Dashboard and provides Clear, Run Step, and Stop controls. Selecting a row focuses
+that joint. Staging edits are locked while a step is running; closing the viewer
+during a step started from the viewer cancels it and relaxes the affected boards.
+
 ## One-Step Staged Actions
 
 The Simple Dashboard's **Staged Action** panel builds one synchronized endpoint
@@ -100,7 +108,8 @@ command path, so selected joints progress together on firmware that ignores
 broadcast motion frames. **Stop** cancels the stream and applies
 the existing zero-torque behavior to every affected two-motor board; a paired
 motor on the same board is therefore relaxed too. Staging is session-only and
-is not exposed through the 3D viewer.
+is shared live with the 3D viewer; either interface can edit, run, or stop the
+same action.
 
 The Simple Dashboard automatically opens the configured CAN-FD adapter at
 startup and performs a read-only firmware probe across both hand address ranges.

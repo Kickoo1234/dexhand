@@ -74,7 +74,9 @@ export class HandRenderer {
     this.resize();
 
     this.unsubscribe = this.state.subscribe((_nextState, reason) => {
-      if (["selection", "hover", "target", "bridge"].includes(reason)) this.syncInteractionState();
+      if (["selection", "hover", "target", "stage-draft", "staged-action", "bridge"].includes(reason)) {
+        this.syncInteractionState();
+      }
     });
     this.syncInteractionState();
     this.renderer.setAnimationLoop((now) => this.render(now));
@@ -320,7 +322,12 @@ export class HandRenderer {
       marker.userData.material.emissiveIntensity = selected ? 0.7 : hovered ? 0.42 : 0;
       marker.userData.dot.scale.setScalar(selected ? 1.35 : hovered ? 1.55 : 1);
       marker.userData.gizmo.visible = selected;
-      marker.userData.targetIndicator.visible = this.state.targets.has(joint) && !selected;
+      const hasVisibleTarget = this.state.interactionMode === "stage"
+        ? Number.isFinite(this.state.stagedTarget(joint))
+        : this.state.targets.has(joint);
+      marker.userData.targetIndicator.visible = (
+        hasVisibleTarget && !selected
+      );
     }
     this.updateSegmentHighlights();
   }
@@ -438,6 +445,29 @@ export class HandRenderer {
     };
   }
 
+  focusJoint(joint, animate = true) {
+    const marker = this.markers.get(joint);
+    if (!marker) return;
+    const destinationTarget = marker.getWorldPosition(new THREE.Vector3());
+    const direction = this.camera.position.clone().sub(this.controls.target).normalize();
+    const distance = Math.max(7, this.camera.position.distanceTo(this.controls.target));
+    const destinationPosition = destinationTarget.clone().add(direction.multiplyScalar(distance));
+    if (!animate) {
+      this.camera.position.copy(destinationPosition);
+      this.controls.target.copy(destinationTarget);
+      this.controls.update();
+      return;
+    }
+    this.cameraTween = {
+      started: performance.now(),
+      duration: 320,
+      startPosition: this.camera.position.clone(),
+      startTarget: this.controls.target.clone(),
+      destinationPosition,
+      destinationTarget,
+    };
+  }
+
   cameraSnapshot() {
     return { position: this.camera.position.toArray(), target: this.controls.target.toArray() };
   }
@@ -454,10 +484,11 @@ export class HandRenderer {
     const delta = Math.min((now - this.lastRenderAt) / 1000, 0.1);
     this.lastRenderAt = now;
     const blend = 1 - Math.exp(-12 * delta);
-    for (const [joint, measured] of this.state.measured) {
-      if (!Number.isFinite(measured)) continue;
-      const displayed = this.displayAngles.get(joint) ?? measured;
-      this.displayAngles.set(joint, THREE.MathUtils.lerp(displayed, measured, blend));
+    for (const joint of this.state.measured.keys()) {
+      const poseAngle = this.state.poseAngle(joint);
+      if (!Number.isFinite(poseAngle)) continue;
+      const displayed = this.displayAngles.get(joint) ?? poseAngle;
+      this.displayAngles.set(joint, THREE.MathUtils.lerp(displayed, poseAngle, blend));
     }
     this.applyRigPose();
     this.updateCameraTween(now);

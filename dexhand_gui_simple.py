@@ -12,10 +12,8 @@ from dexhand_actions import (
     DashboardMotionGate,
     DashboardMotionLease,
     MotionBusyError,
-    OneStepAction,
+    StagedActionCoordinator,
     StagedRunSettings,
-    execute_one_step_action,
-    preflight_one_step_action,
 )
 from dexhand_gui_common import (
     FINGER_JOINTS,
@@ -25,7 +23,18 @@ from dexhand_gui_common import (
     STRENGTH_PRESETS,
     choose_detected_hand,
 )
-from dexhand_gui_style import CANVAS_BG, CARD_BG, RoundedCard, configure_style
+from dexhand_gui_style import (
+    ACCENT,
+    CANVAS_BG,
+    CARD_BG,
+    COLORS,
+    FONT_FAMILY,
+    MONO_FONT_FAMILY,
+    ModernButton,
+    ModernScale,
+    RoundedCard,
+    configure_style,
+)
 from dexhand_diagnostics import build_diagnostic_report, fault_action
 from dexhand_wrapper import (
     CONTROL_MODES,
@@ -80,31 +89,36 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._temperature_advice_active = False
         self._last_fault_event: DexHandEvent | None = None
         self._recent_fault_events: list[DexHandEvent] = []
-        self._activity_entries: list[tuple[str, bool]] = []
+        self._activity_entries: list[tuple[str, str, bool]] = []
         self._viewer_process = ViewerProcessManager()
         self._viewer_bridge: ViewerBridgeServer | None = None
         self._viewer_control: ViewerControlService | None = None
-        self._viewer_button: ttk.Button | None = None
-        self._connect_button: ttk.Button | None = None
+        self._viewer_button: ModernButton | None = None
+        self._connect_button: ModernButton | None = None
         self._connecting = False
         self._connect_attempt_id = 0
-        self._staged_action = OneStepAction()
         self._motion_gate = DashboardMotionGate()
-        self._motion_buttons: list[ttk.Button] = []
+        self._staged_actions = StagedActionCoordinator(
+            self._motion_gate,
+            lambda event, payload: self.ui_queue.put(
+                ("staged_coordinator", (event, payload))
+            ),
+        )
+        self._motion_buttons: list[ModernButton | ttk.Button] = []
         self._stage_tree: ttk.Treeview | None = None
         self._stage_joint_combo: ttk.Combobox | None = None
         self._stage_target_spinbox: ttk.Spinbox | None = None
-        self._stage_add_button: ttk.Button | None = None
-        self._stage_remove_button: ttk.Button | None = None
-        self._stage_clear_button: ttk.Button | None = None
-        self._stage_run_button: ttk.Button | None = None
-        self._stage_stop_button: ttk.Button | None = None
+        self._stage_add_button: ModernButton | ttk.Button | None = None
+        self._stage_remove_button: ModernButton | ttk.Button | None = None
+        self._stage_clear_button: ModernButton | ttk.Button | None = None
+        self._stage_run_button: ModernButton | ttk.Button | None = None
+        self._stage_stop_button: ModernButton | ttk.Button | None = None
         self._stage_display_to_joint = {
             joint_display_name(joint): joint for joint in all_joint_names()
         }
 
         self._pages: dict[str, ttk.Frame] = {}
-        self._nav_buttons: dict[str, ttk.Button] = {}
+        self._nav_buttons: dict[str, ModernButton] = {}
         self._current_page = "Control"
         self._preview_compact: EmbeddedHandView | None = None
         self._preview_large: EmbeddedHandView | None = None
@@ -128,9 +142,10 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
         configure_style(self)
         self._build_ui()
+        self._sync_staged_settings()
         self.after(50, self._poll_controller_events)
         self.after(50, self._poll_ui_queue)
-        self.after(500, self._poll_visualizer_process)
+        self.after(100, self._poll_visualizer_process)
         self.after(250, lambda: self.connect(automatic=True))
         self.hand_var.trace_add("write", self._on_hand_selection_changed)
         self.channel_var.trace_add("write", lambda *_args: self._update_preview_caption())
@@ -143,8 +158,8 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             setting_var.trace_add("write", self._on_staged_setting_changed)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-    def _make_motion_button(self, parent, **kwargs) -> ttk.Button:
-        button = ttk.Button(parent, **kwargs)
+    def _make_motion_button(self, parent, **kwargs) -> ModernButton:
+        button = ModernButton(parent, **kwargs)
         self._motion_buttons.append(button)
         return button
 
@@ -163,7 +178,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         main_area.columnconfigure(0, weight=1)
         main_area.rowconfigure(1, weight=1)
 
-        topbar = ttk.Frame(main_area, style="TopBar.TFrame", padding=(24, 16))
+        topbar = ttk.Frame(main_area, style="TopBar.TFrame", padding=(24, 14, 24, 16))
         topbar.grid(row=0, column=0, sticky="ew")
         self._build_topbar(topbar)
 
@@ -187,30 +202,34 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._refresh_staged_action_view()
 
     def _build_sidebar(self) -> None:
-        sidebar = ttk.Frame(self, style="Sidebar.TFrame", width=200)
+        sidebar = ttk.Frame(self, style="Sidebar.TFrame", width=104)
         sidebar.grid(row=0, column=0, sticky="ns")
         sidebar.grid_propagate(False)
 
-        brand = ttk.Frame(sidebar, style="Sidebar.TFrame", padding=(18, 20, 18, 24))
+        brand = ttk.Frame(sidebar, style="Sidebar.TFrame", padding=(8, 18, 8, 22))
         brand.pack(fill="x")
-        ttk.Label(brand, text="DexHand021", style="SidebarBrand.TLabel").pack(anchor="w")
+        ttk.Label(brand, text="✦", style="SidebarBrandIcon.TLabel").pack(anchor="center")
+        ttk.Label(brand, text="DEXHAND", style="SidebarBrand.TLabel").pack(anchor="center", pady=(4, 0))
 
+        nav_icons = {"Control": "⌂", "Hand View": "✋", "Activity": "⌁", "Settings": "⚙", "About": "ⓘ"}
         for name in ("Control", "Hand View", "Activity", "Settings", "About"):
-            button = ttk.Button(
-                sidebar, text=name, style="Nav.TButton",
+            button = ModernButton(
+                sidebar, text=f"{nav_icons[name]}\n{name}", style="Nav.TButton",
+                surface=COLORS["sidebar"], height=68,
                 command=lambda n=name: self._show_page(n),
             )
-            button.pack(fill="x", padx=10, pady=1)
+            button.pack(fill="x", padx=8, pady=3)
             self._nav_buttons[name] = button
 
     def _build_topbar(self, parent: ttk.Frame) -> None:
-        parent.columnconfigure(1, weight=1)
+        parent.columnconfigure(0, weight=1)
 
         title_row = ttk.Frame(parent, style="TopBar.TFrame")
-        title_row.grid(row=0, column=0, sticky="w")
+        title_row.grid(row=0, column=0, sticky="ew")
+        ttk.Label(title_row, text="✦", style="TopBarIcon.TLabel").pack(side="left", padx=(0, 10))
         ttk.Label(title_row, text="DexHand021 Control Center", style="TopBarTitle.TLabel").pack(side="left")
         self._connection_dot = ttk.Label(title_row, text="●", style="StatusDisconnected.TLabel")
-        self._connection_dot.pack(side="left", padx=(10, 3))
+        self._connection_dot.pack(side="left", padx=(16, 4))
         self._connection_word = ttk.Label(
             title_row, textvariable=self.connection_badge_var, style="StatusDisconnected.TLabel"
         )
@@ -220,24 +239,29 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         )
 
         controls = ttk.Frame(parent, style="TopBar.TFrame")
-        controls.grid(row=0, column=1, sticky="e")
+        controls.grid(row=1, column=0, sticky="ew", pady=(14, 0))
+        controls.columnconfigure(2, weight=1)
+        controls.columnconfigure(5, weight=1)
+        controls.columnconfigure(8, weight=1)
 
-        ttk.Label(controls, text="Hand", style="TopBar.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Label(controls, text="Hand", style="ControlLabel.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 10))
         ttk.Combobox(
-            controls, textvariable=self.hand_var, values=("left", "right"), state="readonly", width=8,
-        ).pack(side="left", padx=(0, 18))
-        ttk.Label(controls, text="Channel", style="TopBar.TLabel").pack(side="left", padx=(0, 6))
-        ttk.Spinbox(controls, from_=0, to=7, textvariable=self.channel_var, width=5).pack(
-            side="left", padx=(0, 18)
-        )
-        ttk.Label(controls, text="Strength", style="TopBar.TLabel").pack(side="left", padx=(0, 6))
+            controls, textvariable=self.hand_var, values=("left", "right"), state="readonly", width=14,
+        ).grid(row=0, column=1, sticky="w")
+        ttk.Label(controls, text="Channel", style="ControlLabel.TLabel").grid(row=0, column=3, sticky="e", padx=(20, 10))
+        ttk.Spinbox(controls, from_=0, to=7, textvariable=self.channel_var, width=7).grid(row=0, column=4, sticky="w")
+        ttk.Label(controls, text="Strength", style="ControlLabel.TLabel").grid(row=0, column=6, sticky="e", padx=(20, 10))
         ttk.Combobox(
             controls, textvariable=self.strength_var, values=tuple(STRENGTH_PRESETS),
-            state="readonly", width=10,
-        ).pack(side="left", padx=(0, 18))
-        self._connect_button = ttk.Button(controls, text="Connect", style="Accent.TButton", command=self.connect)
-        self._connect_button.pack(side="left", padx=(0, 6))
-        ttk.Button(controls, text="Disconnect", style="Danger.TButton", command=self.disconnect).pack(side="left")
+            state="readonly", width=16,
+        ).grid(row=0, column=7, sticky="w")
+        self._connect_button = ModernButton(
+            controls, text="⌁  Connect", style="Accent.TButton", command=self.connect, width=130,
+        )
+        self._connect_button.grid(row=0, column=9, padx=(24, 8))
+        ModernButton(
+            controls, text="⊗  Disconnect", style="Danger.TButton", command=self.disconnect, width=142,
+        ).grid(row=0, column=10)
 
     def _set_connection_badge(self, connected: bool) -> None:
         self.connection_badge_var.set("Connected" if connected else "Disconnected")
@@ -304,21 +328,21 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             body.columnconfigure(col, weight=1, uniform="control")
 
         settings_card = RoundedCard(body, title="Settings")
-        settings_card.grid(row=0, column=0, sticky="new", padx=(20, 8), pady=(20, 10))
+        settings_card.grid(row=0, column=0, sticky="new", padx=(20, 8), pady=(20, 12))
         self._build_settings_fields(settings_card.content)
 
         status_card = RoundedCard(body, title="Status & Utilities")
-        status_card.grid(row=0, column=1, sticky="new", padx=8, pady=(20, 10))
+        status_card.grid(row=0, column=1, sticky="new", padx=8, pady=(20, 12))
         self._build_status_utilities_card(status_card.content)
 
         preview_card = self._build_hand_preview_card(body)
-        preview_card.grid(row=0, column=2, sticky="new", padx=(8, 20), pady=(20, 10))
+        preview_card.grid(row=0, column=2, sticky="new", padx=(8, 20), pady=(20, 12))
 
         finger_card = self._build_finger_targets_card(body)
-        finger_card.grid(row=1, column=0, columnspan=2, sticky="new", padx=(20, 8), pady=(0, 20))
+        finger_card.grid(row=1, column=0, columnspan=2, sticky="new", padx=(20, 8), pady=(0, 24))
 
         right_col = ttk.Frame(body, style="Canvas.TFrame")
-        right_col.grid(row=1, column=2, sticky="new", padx=(8, 20), pady=(0, 20))
+        right_col.grid(row=1, column=2, sticky="new", padx=(8, 20), pady=(0, 24))
         right_col.columnconfigure(0, weight=1)
 
         presets_card = self._build_presets_card(right_col)
@@ -327,37 +351,35 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._build_staged_action_panel(right_col)
 
     def _build_settings_fields(self, parent: ttk.Frame, *, wide: bool = False) -> None:
-        fields = (
-            ("DLL", self.dll_var, "path"),
-            ("Device", self.device_type_var, "entry"),
-            ("Index", self.device_index_var, "entry"),
-            ("Mode", self.mode_var, "combo", tuple(CONTROL_MODES)),
-            ("Deg/s", self.speed_var, "entry"),
-            ("Safety", self.safety_guard_var, "combo", tuple(SAFETY_GUARD_PRESETS)),
-        )
-        columns = 2 if wide else 1
-        for col in range(columns):
-            parent.columnconfigure(col, weight=1)
-        for index, (label, var, kind, *extra) in enumerate(fields):
-            row = ttk.Frame(parent)
-            row.grid(
-                row=index // columns, column=index % columns, sticky="ew",
-                padx=(0, 12) if wide and index % columns == 0 else 0, pady=6,
+        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(1, weight=1)
+
+        def add_field(label: str, var: tk.Variable, kind: str, row: int, column: int,
+                      *, values: tuple[str, ...] = (), span: int = 1) -> None:
+            holder = ttk.Frame(parent, style="Card.TFrame")
+            holder.grid(
+                row=row, column=column, columnspan=span, sticky="ew",
+                padx=(0, 12) if column == 0 and span == 1 else 0, pady=(0, 10),
             )
-            ttk.Label(row, text=label, style="CardMuted.TLabel").pack(anchor="w")
+            ttk.Label(holder, text=label.upper(), style="CardMuted.TLabel").pack(anchor="w")
             if kind == "path":
-                entry_row = ttk.Frame(row)
-                entry_row.pack(fill="x", pady=(2, 0))
-                ttk.Entry(entry_row, textvariable=var).pack(side="left", fill="x", expand=True)
-                ttk.Button(entry_row, text="...", width=3, command=self._browse_dll).pack(
-                    side="left", padx=(4, 0)
-                )
+                input_row = ttk.Frame(holder, style="Card.TFrame")
+                input_row.pack(fill="x", pady=(4, 0))
+                ttk.Entry(input_row, textvariable=var).pack(side="left", fill="x", expand=True)
+                ModernButton(
+                    input_row, text="□", width=3, height=34, command=self._browse_dll,
+                ).pack(side="left", padx=(6, 0))
             elif kind == "combo":
-                ttk.Combobox(row, textvariable=var, values=extra[0], state="readonly").pack(
-                    fill="x", pady=(2, 0)
-                )
+                ttk.Combobox(holder, textvariable=var, values=values, state="readonly").pack(fill="x", pady=(4, 0))
             else:
-                ttk.Entry(row, textvariable=var).pack(fill="x", pady=(2, 0))
+                ttk.Entry(holder, textvariable=var).pack(fill="x", pady=(4, 0))
+
+        add_field("DLL", self.dll_var, "path", 0, 0, span=2)
+        add_field("Device", self.device_type_var, "entry", 1, 0)
+        add_field("Index", self.device_index_var, "entry", 1, 1)
+        add_field("Mode", self.mode_var, "combo", 2, 0, values=tuple(CONTROL_MODES), span=2)
+        add_field("Deg/s", self.speed_var, "entry", 3, 0)
+        add_field("Safety", self.safety_guard_var, "combo", 3, 1, values=tuple(SAFETY_GUARD_PRESETS))
 
     def _browse_dll(self) -> None:
         path = filedialog.askopenfilename(
@@ -370,32 +392,34 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
     def _build_status_utilities_card(self, body: ttk.Frame) -> None:
         for col in (0, 1):
             body.columnconfigure(col, weight=1)
-        ttk.Button(
-            body, text="Copy Live Angles", style="Tool.TButton", command=self.copy_live_angles,
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 6))
-        ttk.Button(
-            body, text="Clear Errors", style="Tool.TButton", command=self.clear_errors,
-        ).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 6))
+        ModernButton(
+            body, text="▤\nCopy Live Angles", style="Tool.TButton", command=self.copy_live_angles, height=76,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        ModernButton(
+            body, text="△\nClear Errors", style="Tool.TButton", command=self.clear_errors, height=76,
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=(0, 8))
         self._make_motion_button(
-            body, text="Relax Hand", style="Tool.TButton", command=self.relax_hand,
-        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
-        self._viewer_button = ttk.Button(
-            body, text="3D Hand", style="Tool.TButton", command=self.open_3d_viewer, state="disabled",
+            body, text="✋\nRelax Hand", style="Tool.TButton", command=self.relax_hand, height=76,
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 6))
+        self._viewer_button = ModernButton(
+            body, text="◇\n3D Hand", style="Tool.TButton", command=self.open_3d_viewer,
+            state="disabled", height=76,
         )
-        self._viewer_button.grid(row=1, column=1, sticky="ew", padx=(4, 0))
+        self._viewer_button.grid(row=1, column=1, sticky="ew", padx=(6, 0))
 
     def _build_hand_preview_card(self, parent: ttk.Frame) -> RoundedCard:
         card = RoundedCard(parent, title="Hand Preview", subtitle="3D")
-        holder = ttk.Frame(card.content, width=300, height=210)
+        holder = ttk.Frame(card.content, width=300, height=230)
         holder.pack(fill="both", expand=True)
         holder.pack_propagate(False)
         self._preview_compact = EmbeddedHandView(holder, hand=self.hand_var.get())
         self._preview_compact.pack(fill="both", expand=True)
 
         caption = ttk.Frame(card.content)
-        caption.pack(fill="x", pady=(8, 0))
+        caption.pack(fill="x", pady=(10, 0))
         self._preview_caption_var = tk.StringVar()
-        ttk.Label(caption, textvariable=self._preview_caption_var, style="CardFaint.TLabel").pack(side="left")
+        ttk.Label(caption, textvariable=self._preview_caption_var, style="CardMuted.TLabel").pack(side="left")
+        ttk.Label(caption, text="●", style="CardSuccess.TLabel").pack(side="left", padx=(6, 0))
         ttk.Label(caption, text="Drag to rotate · Scroll to zoom", style="CardFaint.TLabel").pack(
             side="right"
         )
@@ -407,26 +431,28 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             return
         hand = self.hand_var.get().title()
         channel = self.channel_var.get()
-        self._preview_caption_var.set(f"{hand} Hand · Channel {channel}")
+        self._preview_caption_var.set(f"{hand} Hand  ·  Channel {channel}")
 
     def _build_finger_targets_card(self, parent: ttk.Frame) -> RoundedCard:
         card = RoundedCard(parent)
         body = card.content
-        header = ttk.Frame(body)
-        header.pack(fill="x", pady=(0, 10))
+        header = ttk.Frame(body, style="Card.TFrame")
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="◎", style="CardTitleIcon.TLabel").pack(side="left", padx=(0, 8))
         ttk.Label(header, text="Finger Targets", style="CardTitle.TLabel").pack(side="left")
-        ttk.Button(
-            header, text="↺ Reset", style="Tool.TButton", command=self._reset_finger_targets,
+        ModernButton(
+            header, text="↺  Reset", style="Tool.TButton", command=self._reset_finger_targets,
+            width=88, height=32,
         ).pack(side="right")
 
-        table = ttk.Frame(body)
+        table = ttk.Frame(body, style="Card.TFrame")
         table.pack(fill="both", expand=True)
         for col, weight in ((0, 0), (1, 1), (2, 1), (3, 1), (4, 0)):
             table.columnconfigure(col, weight=weight)
 
-        for col, text in enumerate(("Finger", "Rotation / Spread", "DIP", "MCP", "")):
-            ttk.Label(table, text=text, style="CardMuted.TLabel").grid(
-                row=0, column=col, sticky="w", padx=6, pady=(0, 8)
+        for col, text in enumerate(("FINGER", "ROTATION / SPREAD", "DIP", "MCP", "ACTION")):
+            ttk.Label(table, text=text, style="TableHeader.TLabel").grid(
+                row=0, column=col, sticky="ew", padx=0, pady=0, ipady=8
             )
 
         row = 1
@@ -435,21 +461,25 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             for joint in joints:
                 columns[_joint_column(joint)] = joint
 
-            ttk.Label(table, text=finger, style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", padx=6, pady=10
+            if row > 1:
+                ttk.Separator(table, orient="horizontal").grid(row=row * 2 - 2, column=0, columnspan=5, sticky="ew")
+            finger_icons = {"Thumb": "♧", "Index": "♙", "Middle": "♧", "Ring": "♧", "Little": "♧", "Spread": "↔"}
+            display_row = row * 2 - 1
+            ttk.Label(table, text=f"{finger_icons.get(finger, '♧')}  {finger}", style="CardStrong.TLabel").grid(
+                row=display_row, column=0, sticky="w", padx=8, pady=10
             )
             for col_index, key in enumerate(("rotation", "dip", "mcp"), start=1):
                 joint = columns[key]
                 if joint is None:
                     ttk.Label(table, text="—", style="CardFaint.TLabel").grid(
-                        row=row, column=col_index, pady=10
+                        row=display_row, column=col_index, pady=10
                     )
                 else:
-                    self._build_joint_cell(table, joint, row, col_index)
+                    self._build_joint_cell(table, joint, display_row, col_index)
             self._make_motion_button(
-                table, text="Send", style="Tool.TButton",
+                table, text="Send  ▾", style="Tool.TButton", width=82, height=34,
                 command=lambda name=finger: self.send_finger(name),
-            ).grid(row=row, column=4, sticky="ew", padx=6, pady=10)
+            ).grid(row=display_row, column=4, sticky="ew", padx=8, pady=10)
             row += 1
         return card
 
@@ -460,11 +490,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         live_var = tk.StringVar(value="live n/a")
         self.joint_vars[joint] = value_var
         self.joint_live_vars[joint] = live_var
-        ttk.Scale(cell, variable=value_var, from_=0.0, to=100.0, orient=tk.HORIZONTAL).pack(fill="x")
+        ModernScale(cell, variable=value_var, from_=0.0, to=100.0).pack(fill="x")
         caption = ttk.Frame(cell)
         caption.pack(fill="x", pady=(2, 0))
-        ttk.Label(caption, textvariable=value_var, style="CardMuted.TLabel", width=6).pack(side="left")
-        ttk.Label(caption, textvariable=live_var, style="CardFaint.TLabel").pack(side="left", padx=(6, 0))
+        ttk.Label(caption, textvariable=value_var, style="CardAccent.TLabel", width=6).pack(side="left")
+        ttk.Label(caption, textvariable=live_var, style="CardFaint.TLabel").pack(side="right", padx=(6, 0))
 
     def _reset_finger_targets(self) -> None:
         for var in self.joint_vars.values():
@@ -476,21 +506,23 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         body = card.content
         for col in (0, 1):
             body.columnconfigure(col, weight=1)
+        preset_icons = {"Open": "♧", "Fist": "◆", "Pinch": "⌁", "Point": "↑"}
         for index, pose_name in enumerate(SIMPLE_POSES):
-            ttk.Button(
-                body, text=pose_name, style="Tool.TButton",
+            ModernButton(
+                body, text=f"{preset_icons.get(pose_name, '◇')}  {pose_name}", style="Tool.TButton",
+                height=48,
                 command=lambda name=pose_name: self.apply_pose(name),
-            ).grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
+            ).grid(row=index // 2, column=index % 2, sticky="ew", padx=5, pady=5)
         next_row = (len(SIMPLE_POSES) + 1) // 2
         self._make_motion_button(
-            body, text="Send Full Pose", command=self.send_full_pose,
-        ).grid(row=next_row, column=0, columnspan=2, sticky="ew", padx=4, pady=(10, 4))
+            body, text="▷  Send Full Pose", style="Accent.TButton", command=self.send_full_pose,
+        ).grid(row=next_row, column=0, columnspan=2, sticky="ew", padx=5, pady=(12, 5))
         self._make_motion_button(
-            body, text="Debug Open", command=self.debug_open_pose,
-        ).grid(row=next_row + 1, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4))
+            body, text="⌘  Debug Open", command=self.debug_open_pose,
+        ).grid(row=next_row + 1, column=0, columnspan=2, sticky="ew", padx=5, pady=5)
         self._make_motion_button(
-            body, text="Open Assist", command=self.open_assist,
-        ).grid(row=next_row + 2, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4))
+            body, text="◇  Open Assist", command=self.open_assist,
+        ).grid(row=next_row + 2, column=0, columnspan=2, sticky="ew", padx=5, pady=5)
         return card
 
     def _build_staged_action_panel(self, parent: ttk.Frame) -> None:
@@ -521,9 +553,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         )
         self._stage_target_spinbox.grid(row=0, column=1, padx=(0, 6))
         ttk.Label(editor, text="deg").grid(row=0, column=2, padx=(0, 6))
-        self._stage_add_button = ttk.Button(
+        self._stage_add_button = ModernButton(
             editor,
             text="Add",
+            width=66,
+            height=34,
             command=self.add_or_update_staged_joint,
         )
         self._stage_add_button.grid(row=0, column=3)
@@ -559,15 +593,19 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         edit_controls = ttk.Frame(panel)
         edit_controls.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         edit_controls.columnconfigure(2, weight=1)
-        self._stage_remove_button = ttk.Button(
+        self._stage_remove_button = ModernButton(
             edit_controls,
             text="Remove",
+            width=78,
+            height=32,
             command=self.remove_staged_joint,
         )
         self._stage_remove_button.grid(row=0, column=0, padx=(0, 6))
-        self._stage_clear_button = ttk.Button(
+        self._stage_clear_button = ModernButton(
             edit_controls,
             text="Clear",
+            width=68,
+            height=32,
             command=self.clear_staged_action,
         )
         self._stage_clear_button.grid(row=0, column=1)
@@ -589,9 +627,9 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             command=self.run_staged_action,
         )
         self._stage_run_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self._stage_stop_button = ttk.Button(
+        self._stage_stop_button = ModernButton(
             run_controls,
-            text="Stop",
+            text="■  Stop",
             style="Danger.TButton",
             command=self.stop_staged_action,
             state="disabled",
@@ -612,8 +650,9 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         header = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 20, 20, 12))
         header.grid(row=0, column=0, sticky="ew")
         ttk.Label(header, text="Hand View", style="PageTitle.TLabel").pack(side="left")
-        ttk.Button(
-            header, text="Open Interactive Control Window", command=self.open_3d_viewer,
+        ModernButton(
+            header, text="◇  Open Interactive Control Window", command=self.open_3d_viewer,
+            width=236,
         ).pack(side="right")
 
         holder = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 0, 20, 20))
@@ -626,7 +665,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
         header = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 20, 20, 12))
         header.grid(row=0, column=0, sticky="ew")
-        ttk.Label(header, text="Activity / Diagnostics", style="PageTitle.TLabel").pack(side="left")
+        ttk.Label(header, text="⌁  Activity / Diagnostics", style="PageTitle.TLabel").pack(side="left")
 
         card = RoundedCard(parent, expand=True)
         card.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 20))
@@ -649,17 +688,39 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         )
         activity_filter.grid(row=0, column=1, sticky="w")
         activity_filter.bind("<<ComboboxSelected>>", self._render_activity_log)
-        ttk.Button(
+        ModernButton(
             activity_controls,
-            text="Copy Diagnostics",
+            text="▣  Copy Diagnostics",
+            width=154,
+            height=34,
             command=self.copy_diagnostics,
         ).grid(row=0, column=2, sticky="e", padx=(8, 0))
 
-        self.log_text = tk.Text(log_frame, wrap="word", relief="flat", borderwidth=0, background=CARD_BG)
+        self.log_text = tk.Text(
+            log_frame,
+            wrap="word",
+            relief="flat",
+            borderwidth=0,
+            background=COLORS["console"],
+            foreground=COLORS["console_text"],
+            insertbackground=COLORS["console_text"],
+            selectbackground="#244a73",
+            selectforeground="#ffffff",
+            font=(MONO_FONT_FAMILY, 9),
+            padx=14,
+            pady=12,
+            spacing1=2,
+            spacing3=4,
+        )
         self.log_text.grid(row=1, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
         scrollbar.grid(row=1, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=scrollbar.set)
+        self.log_text.tag_configure("timestamp", foreground=COLORS["console_muted"])
+        self.log_text.tag_configure("info_icon", foreground="#55a7ff")
+        self.log_text.tag_configure("major_icon", foreground="#ff9b43")
+        self.log_text.tag_configure("message", foreground=COLORS["console_text"])
+        self.log_text.tag_configure("major", foreground="#ffd0a6")
 
     def _build_settings_page(self, parent: ttk.Frame) -> None:
         _canvas, body = self._make_scroll_page(parent)
@@ -712,7 +773,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
     def _on_stage_joint_selected(self, _event: tk.Event | None = None) -> None:
         joint = self._selected_stage_joint()
-        staged = self._staged_action.get(joint)
+        staged = self._staged_actions.get(joint)
         if staged is not None:
             self.stage_target_var.set(staged)
         else:
@@ -729,7 +790,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             return
         joint = tree.selection()[0]
         self.stage_joint_var.set(joint_display_name(joint))
-        target = self._staged_action.get(joint)
+        target = self._staged_actions.get(joint)
         if target is not None:
             self.stage_target_var.set(target)
         self._refresh_staged_action_view()
@@ -737,14 +798,16 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
     def add_or_update_staged_joint(self) -> None:
         try:
             joint = self._selected_stage_joint()
-            existed = self._staged_action.get(joint) is not None
-            self._staged_action.upsert(joint, self.stage_target_var.get(), self.hand_var.get())
+            existed = self._staged_actions.get(joint) is not None
+            self._staged_actions.upsert(
+                joint, self.stage_target_var.get(), self.hand_var.get(), "dashboard"
+            )
         except Exception as exc:
             self.status_var.set("Invalid staged target")
             self._log(f"Could not stage joint: {exc}", major=True)
             return
         verb = "Updated" if existed else "Staged"
-        target = self._staged_action.get(joint)
+        target = self._staged_actions.get(joint)
         self._log(f"{verb} {joint_display_name(joint)} at {target:.2f} deg")
         self._refresh_staged_action_view(select_joint=joint)
 
@@ -753,13 +816,12 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         if tree is None or not tree.selection():
             return
         joint = tree.selection()[0]
-        if self._staged_action.remove(joint):
+        if self._staged_actions.remove(joint, "dashboard"):
             self._log(f"Removed {joint_display_name(joint)} from staged action")
         self._refresh_staged_action_view()
 
     def clear_staged_action(self) -> None:
-        if len(self._staged_action):
-            self._staged_action.clear()
+        if self._staged_actions.clear("dashboard"):
             self._log("Cleared staged action")
         self._refresh_staged_action_view()
 
@@ -767,7 +829,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         tree = self._stage_tree
         if tree is None:
             return
-        snapshot = self._staged_action.snapshot(self.hand_var.get())
+        snapshot = self._staged_actions.snapshot(self.hand_var.get())
         expected = set(snapshot.joints)
         for item in tree.get_children():
             if item not in expected:
@@ -790,7 +852,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         if select_joint is not None and tree.exists(select_joint):
             tree.selection_set(select_joint)
             tree.see(select_joint)
-        selected = self._staged_action.get(self._selected_stage_joint())
+        selected = self._staged_actions.get(self._selected_stage_joint())
         if self._stage_add_button is not None:
             self._stage_add_button.configure(text="Update" if selected is not None else "Add")
         current = STRENGTH_PRESETS.get(self.strength_var.get(), 0)
@@ -802,7 +864,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
     def _refresh_stage_controls(self) -> None:
         active = self._motion_gate.active
-        staged_running = active is not None and active.label == "Staged action"
+        staged_running = self._staged_actions.is_running
         editor_state = "disabled" if staged_running else "normal"
         if self._stage_joint_combo is not None:
             self._stage_joint_combo.configure(state="disabled" if staged_running else "readonly")
@@ -823,7 +885,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         )
         can_run = (
             active is None
-            and len(self._staged_action) > 0
+            and len(self._staged_actions) > 0
             and controller_ready
             and not self._fault_advice_active
             and not self._temperature_advice_active
@@ -844,7 +906,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         if hand not in ("left", "right"):
             return
         self._motion_gate.cancel_active("hand_changed")
-        if self._staged_action.bind_hand(hand):
+        if self._staged_actions.bind_hand(hand):
             self._log("Cleared staged action because the selected hand changed", major=True)
         if self._preview_compact is not None:
             self._preview_compact.set_hand(hand)
@@ -854,7 +916,20 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._refresh_staged_action_view()
 
     def _on_staged_setting_changed(self, *_args: object) -> None:
+        self._sync_staged_settings()
         self._refresh_staged_action_view()
+
+    def _sync_staged_settings(self) -> None:
+        try:
+            settings = StagedRunSettings(
+                control_mode=self.mode_var.get(),
+                velocity_degrees_per_second=float(self.speed_var.get()),
+                current=STRENGTH_PRESETS[self.strength_var.get()],
+                safety_guard_degrees=self._safety_guard_degrees(),
+            )
+        except (KeyError, ValueError):
+            return
+        self._staged_actions.set_settings(settings)
 
     def run_staged_action(self) -> None:
         try:
@@ -863,35 +938,14 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 raise ValueError("Clear motor faults before running a staged action")
             if self._temperature_advice_active:
                 raise ValueError("Allow the hand to cool before running a staged action")
-            if self._motion_gate.is_busy:
-                active = self._motion_gate.active
-                raise MotionBusyError(f"Motion is busy: {active.label if active else 'unknown'}")
-            if self._viewer_control is not None:
-                viewer_motion = self._viewer_control.motion.snapshot()
-                if viewer_motion["busy"]:
-                    raise MotionBusyError(f"Motion is busy: {viewer_motion['owner']}")
-
             hand = self.hand_var.get()
-            snapshot = self._staged_action.snapshot(hand)
-            mode = self.mode_var.get()
-            speed = float(self.speed_var.get())
-            current = STRENGTH_PRESETS[self.strength_var.get()]
-            safety_guard = self._safety_guard_degrees()
             self._apply_safety_guard_to_controller(controller)
-            board_ids = preflight_one_step_action(
+            self._sync_staged_settings()
+            self._staged_actions.start(
                 controller,
-                snapshot,
-                control_mode=mode,
-                velocity_degrees_per_second=speed,
-                current=current,
-                safety_guard_degrees=safety_guard,
-                now_monotonic=time.monotonic(),
-            )
-            run_settings = StagedRunSettings(
-                control_mode=mode,
-                velocity_degrees_per_second=speed,
-                current=current,
-                safety_guard_degrees=safety_guard,
+                hand,
+                initiator="dashboard",
+                viewer_motion=(self._viewer_control.motion if self._viewer_control else None),
             )
         except Exception as exc:
             self.status_var.set("Staged action not ready")
@@ -899,45 +953,8 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._refresh_stage_controls()
             return
 
-        targets_text = ", ".join(
-            f"{joint_display_name(joint)}={target:.2f}deg"
-            for joint, target in snapshot.targets
-        )
-        self._log(
-            f"Running staged action with synchronized 50 Hz setpoints: {targets_text}; "
-            f"mode={mode}, speed={speed:.2f}deg/s, current={current}mA, "
-            f"guard={safety_guard:.2f}deg"
-        )
-
-        def work(lease: DashboardMotionLease) -> None:
-            result = execute_one_step_action(
-                controller,
-                snapshot,
-                run_settings,
-                board_ids,
-                lease,
-            )
-            self.ui_queue.put(
-                (
-                    "staged_action_done",
-                    {
-                        "sent": result.sent_frames,
-                        "samples": result.completed_samples,
-                        "cancel_reason": result.cancel_reason,
-                        "relaxed_boards": result.relaxed_boards,
-                        "motion_observed": result.motion_observed,
-                        "max_measured_movement": result.max_measured_movement_degrees,
-                    },
-                )
-            )
-
-        self._run_motion_worker("Staged action...", work, cancellable=True)
-
     def stop_staged_action(self) -> None:
-        active = self._motion_gate.active
-        if active is None or active.label != "Staged action":
-            return
-        if active.request_cancel("user_stop"):
+        if self._staged_actions.stop("user_stop"):
             self.status_var.set("Stopping staged action...")
             self._log("Stopping staged action; affected boards will be relaxed")
         self._refresh_stage_controls()
@@ -1038,6 +1055,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             target_callback=lambda joint, target: self.ui_queue.put(
                 ("viewer_target", (joint, target))
             ),
+            staged_actions=self._staged_actions,
         )
         control.set_settings(self._current_viewer_motion_settings())
         bridge = ViewerBridgeServer(control.dispatch)
@@ -1370,7 +1388,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             if self.hand_var.get() != control.hand:
                 self._log("Hand selection changed; closing the 3D viewer")
                 self._shutdown_viewer_session()
-                self.after(500, self._poll_visualizer_process)
+                self.after(100, self._poll_visualizer_process)
                 return
             try:
                 control.set_settings(self._current_viewer_motion_settings())
@@ -1384,7 +1402,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._shutdown_viewer_session(close_process=False)
             self._log(error, major=True)
             messagebox.showerror("DexHand 3D Viewer", error)
-        self.after(500, self._poll_visualizer_process)
+        self.after(100, self._poll_visualizer_process)
 
     def _shutdown_viewer_session(self, close_process: bool = True) -> None:
         control = self._viewer_control
@@ -1413,6 +1431,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 self._viewer_button.configure(state="normal")
             self._fault_advice_active = False
             self._temperature_advice_active = False
+            self._staged_actions.set_blocked_reason(None)
             self._set_connection_badge(True)
             detected_boards = probe.firmware_versions[detected_hand]
             board_count = len(detected_boards)
@@ -1457,6 +1476,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._refresh_stage_controls()
         elif kind == "errors_cleared":
             self._fault_advice_active = False
+            self._staged_actions.set_blocked_reason(
+                "Allow the hand to cool before running a staged action"
+                if self._temperature_advice_active
+                else None
+            )
             self.status_var.set("Connected and receiving")
             self._log("Errors cleared; motion commands can be tried again")
             self._refresh_stage_controls()
@@ -1499,6 +1523,61 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         elif kind == "relaxed":
             self.status_var.set("Connected and receiving")
             self._log(f"Relaxed {payload} boards")
+        elif kind == "staged_coordinator":
+            event, details = payload  # type: ignore[misc]
+            if event == "edited":
+                if details.get("source") == "viewer":
+                    operation = details.get("operation")
+                    joint = details.get("joint")
+                    if operation == "upsert" and joint:
+                        self._log(
+                            f"3D viewer staged {joint_display_name(joint)} at "
+                            f"{details['target_deg']:.2f} deg"
+                        )
+                    elif operation == "remove" and joint:
+                        self._log(f"3D viewer removed {joint_display_name(joint)} from staging")
+                    elif operation == "clear":
+                        self._log("3D viewer cleared the staged action")
+            elif event == "started":
+                settings = details["settings"]
+                targets_text = ", ".join(
+                    f"{joint_display_name(joint)}={target:.2f}deg"
+                    for joint, target in details["targets"].items()
+                )
+                self.status_var.set("Running staged action...")
+                self._set_motion_controls_running(True)
+                self._log(
+                    f"Running staged action from {details['initiator']} with synchronized "
+                    f"50 Hz setpoints: {targets_text}; mode={settings['control_mode']}, "
+                    f"speed={settings['velocity_degrees_per_second']:.2f}deg/s, "
+                    f"current={settings['current']}mA, "
+                    f"guard={settings['safety_guard_degrees']:.2f}deg"
+                )
+            elif event == "stopping":
+                self.status_var.set("Stopping staged action...")
+            elif event == "finished":
+                self._set_motion_controls_running(False)
+                if details.get("error"):
+                    self.status_var.set("Staged action failed")
+                    self._log(f"STAGED ACTION FAILED: {details['error']}", major=True)
+                elif details.get("result") is not None:
+                    result = details["result"]
+                    self.ui_queue.put(
+                        (
+                            "staged_action_done",
+                            {
+                                "sent": result["sent_frames"],
+                                "samples": result["completed_samples"],
+                                "cancel_reason": result["cancel_reason"],
+                                "relaxed_boards": tuple(result["relaxed_boards"]),
+                                "motion_observed": result["motion_observed"],
+                                "max_measured_movement": result[
+                                    "max_measured_movement_degrees"
+                                ],
+                            },
+                        )
+                    )
+            self._refresh_staged_action_view()
         elif kind == "staged_action_done":
             result = payload  # type: ignore[assignment]
             reason = result["cancel_reason"]
@@ -1555,6 +1634,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._update_live_feedback()
         elif event.kind == "error":
             self._log(event.description, major=True)
+            self._staged_actions.set_blocked_reason("Clear motor faults before running a staged action")
             self._motion_gate.cancel_active("motor_fault")
             self._last_fault_event = event
             self._recent_fault_events.append(event)
@@ -1579,6 +1659,9 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 major=True,
             )
             if "motor_temperature_high" in event.description and not self._temperature_advice_active:
+                self._staged_actions.set_blocked_reason(
+                    "Allow the hand to cool before running a staged action"
+                )
                 self._motion_gate.cancel_active("temperature_warning")
                 if self._viewer_control is not None:
                     self._viewer_control.motion.cancel_all("Motor temperature warning")
@@ -1614,21 +1697,29 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         return self.controller
 
     def _log(self, text: str, major: bool = False) -> None:
-        self._activity_entries.append((text, major))
+        now = time.time()
+        timestamp = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now % 1 * 1000):03d}"
+        self._activity_entries.append((timestamp, text, major))
         if len(self._activity_entries) > 2000:
             del self._activity_entries[:-2000]
             self._render_activity_log()
             return
         if self.activity_filter_var.get() == "All activity" or major:
-            self.log_text.insert("end", text + "\n")
-            self.log_text.see("end")
+            self._insert_activity_line(timestamp, text, major)
+
+    def _insert_activity_line(self, timestamp: str, text: str, major: bool) -> None:
+        icon = "▲" if major else "●"
+        self.log_text.insert("end", f"{timestamp}  ", "timestamp")
+        self.log_text.insert("end", f"{icon}  ", "major_icon" if major else "info_icon")
+        self.log_text.insert("end", text + "\n", "major" if major else "message")
+        self.log_text.see("end")
 
     def _render_activity_log(self, _event: tk.Event | None = None) -> None:
         major_only = self.activity_filter_var.get() == "Warnings/errors only"
         self.log_text.delete("1.0", "end")
-        for text, major in self._activity_entries:
+        for timestamp, text, major in self._activity_entries:
             if not major_only or major:
-                self.log_text.insert("end", text + "\n")
+                self._insert_activity_line(timestamp, text, major)
         self.log_text.see("end")
 
     @staticmethod

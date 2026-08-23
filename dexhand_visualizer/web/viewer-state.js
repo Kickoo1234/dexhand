@@ -50,7 +50,13 @@ export class ViewerState {
     this.metadata = metadata;
     this.byJoint = new Map(metadata.map((entry) => [entry.joint, entry]));
     this.measured = new Map(metadata.map((entry) => [entry.joint, null]));
+    // Live command targets are transient; staged targets are persistent and
+    // shared with the Simple Dashboard.
     this.targets = new Map();
+    this.stagedTargets = new Map();
+    this.stageDrafts = new Map();
+    this.interactionMode = "live";
+    this.stagedAction = emptyStagedAction();
     this.selectedJoint = null;
     this.hoveredJoint = null;
     this.connection = {
@@ -106,6 +112,54 @@ export class ViewerState {
     return target;
   }
 
+  setInteractionMode(mode) {
+    const next = mode === "stage" ? "stage" : "live";
+    if (next === this.interactionMode) return;
+    this.interactionMode = next;
+    this.emit("interaction-mode");
+  }
+
+  setStageDraft(joint, value) {
+    const entry = this.byJoint.get(joint);
+    if (!entry) return null;
+    const target = clampTarget(value, entry.limits);
+    this.stageDrafts.set(joint, target);
+    this.emit("stage-draft");
+    return target;
+  }
+
+  clearStageDraft(joint) {
+    if (this.stageDrafts.delete(joint)) this.emit("stage-draft");
+  }
+
+  stagedTarget(joint) {
+    return this.stageDrafts.get(joint) ?? this.stagedTargets.get(joint) ?? null;
+  }
+
+  poseAngle(joint) {
+    if (this.interactionMode === "stage") {
+      const staged = this.stagedTarget(joint);
+      if (Number.isFinite(staged)) return staged;
+    }
+    return this.measured.get(joint) ?? null;
+  }
+
+  applyStagedAction(stagedAction) {
+    if (!stagedAction || typeof stagedAction !== "object") return;
+    const targets = new Map();
+    for (const entry of stagedAction.targets || []) {
+      if (!this.byJoint.has(entry.joint) || !Number.isFinite(entry.target_deg)) continue;
+      targets.set(entry.joint, Number(entry.target_deg));
+    }
+    this.stagedTargets = targets;
+    for (const joint of [...this.stageDrafts.keys()]) {
+      if (!this.byJoint.has(joint)) this.stageDrafts.delete(joint);
+    }
+    this.stagedAction = { ...emptyStagedAction(), ...stagedAction, targets: stagedAction.targets || [] };
+    if (!this.stagedAction.editable) this.interactionMode = "stage";
+    this.emit("staged-action");
+  }
+
   clearTarget(joint) {
     if (this.targets.delete(joint)) this.emit("target");
   }
@@ -139,6 +193,7 @@ export class ViewerState {
           ? (isBusy ? `Motion owner: ${bridgeState.owner || "viewer"}` : "Encoder feedback active")
           : "Reconnect from the Simple Dashboard",
     };
+    this.applyStagedAction(bridgeState.staged_action);
     this.emit("bridge");
   }
 
@@ -164,7 +219,24 @@ export class ViewerState {
       && (!connection.busy || connection.owner === `viewer:${joint}`);
   }
 
+  canStage(joint) {
+    return this.byJoint.has(joint)
+      && Number.isFinite(this.measured.get(joint))
+      && Boolean(this.stagedAction.editable)
+      && this.connection.connected
+      && this.connection.receiving
+      && !this.connection.error;
+  }
+
   commandDisabledReason(joint) {
+    if (this.interactionMode === "stage") {
+      if (!this.byJoint.has(joint)) return "Select a joint to stage a target";
+      if (this.connection.error) return this.connection.error;
+      if (!this.connection.connected || !this.connection.receiving) return "Live feedback required";
+      if (!Number.isFinite(this.measured.get(joint))) return "Measured angle unavailable";
+      if (!this.stagedAction.editable) return "The staged action is locked while running";
+      return "Drag to preview; release to add or update the staged target";
+    }
     if (!this.byJoint.has(joint)) return "Select a joint to set a target";
     if (this.connection.error) return this.connection.error;
     if (!this.connection.connected || !this.connection.receiving) return "Live feedback required";
@@ -178,8 +250,26 @@ export class ViewerState {
       measured: this.measured.get(joint) ?? null,
       displayed: this.measured.get(joint) ?? null,
       target: this.targets.get(joint) ?? null,
+      stagedTarget: this.stagedTarget(joint),
+      interactionMode: this.interactionMode,
     };
   }
+}
+
+function emptyStagedAction() {
+  return {
+    targets: [],
+    phase: "idle",
+    run_id: 0,
+    initiator: null,
+    editable: true,
+    can_run: false,
+    can_stop: false,
+    disabled_reason: "Stage at least one joint",
+    settings: null,
+    result: null,
+    error: null,
+  };
 }
 
 export function hexAddress(value) {

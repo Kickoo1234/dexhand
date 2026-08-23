@@ -52,6 +52,11 @@ if (!preview) {
     update_drag: (...args) => window.pywebview.api.update_drag(...args),
     end_drag: (...args) => window.pywebview.api.end_drag(...args),
     cancel_drag: (...args) => window.pywebview.api.cancel_drag(...args),
+    stage_target: (...args) => window.pywebview.api.stage_target(...args),
+    remove_staged_target: (...args) => window.pywebview.api.remove_staged_target(...args),
+    clear_staged_action: (...args) => window.pywebview.api.clear_staged_action(...args),
+    run_staged_action: (...args) => window.pywebview.api.run_staged_action(...args),
+    stop_staged_action: (...args) => window.pywebview.api.stop_staged_action(...args),
   };
 
   const handleError = (error) => {
@@ -72,6 +77,8 @@ if (!preview) {
     return snapshot;
   };
   window.__dexhandViewer.cameraSnapshot = () => renderer.cameraSnapshot();
+  window.__dexhandViewer.setInteractionMode = (mode) => state.setInteractionMode(mode);
+  window.__dexhandViewer.stagedActionSnapshot = () => ({ ...state.stagedAction });
 
   try {
     await waitForBridge();

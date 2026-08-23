@@ -77,7 +77,7 @@ class SimpleDashboardStagingAssetTests(unittest.TestCase):
 
         for label in ("Staged Action", "Run Step", "Stop", "Add", "Remove", "Clear"):
             self.assertIn(label, source)
-        self.assertIn("synchronized 50 Hz setpoints", source)
+        self.assertIn("StagedActionCoordinator", source)
         self.assertIn("Restarting the existing 3D viewer session", source)
         self.assertIn("finally:\n                # A timeout or malformed clear-error response", source)
         self.assertIn('cancel_event=lease.cancel_event', source)

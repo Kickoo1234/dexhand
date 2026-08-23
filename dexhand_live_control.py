@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from dexhand_actions import StagedActionCoordinator
 from dexhand_protocol import normalize_joint_name, resolve_joint
 from dexhand_transport import ZCANException
 
@@ -329,11 +330,16 @@ class ViewerControlService:
         hand: str,
         joints: tuple[str, ...],
         target_callback: Callable[[str, float], None] | None = None,
+        staged_actions: StagedActionCoordinator | None = None,
     ) -> None:
         self.controller = controller
         self.hand = hand
         self.joints = joints
+        self._viewer_joint_by_canonical = {
+            normalize_joint_name(joint): joint for joint in joints
+        }
         self.motion = ViewerMotionCoordinator(controller, hand, target_callback)
+        self.staged_actions = staged_actions
 
     def set_settings(self, settings: ViewerMotionSettings) -> None:
         self.motion.set_settings(settings)
@@ -357,6 +363,30 @@ class ViewerControlService:
             )
         if method == "cancel_drag":
             return self.motion.cancel_drag(str(params["joint"]), int(params["sequence"]))
+        if method == "stage_target":
+            return self._stage_result(
+                self._require_staged_actions().upsert(
+                    str(params["joint"]), float(params["target_deg"]), self.hand, "viewer"
+                )
+            )
+        if method == "remove_staged_target":
+            self._require_staged_actions().remove(str(params["joint"]), "viewer")
+            return self._stage_result()
+        if method == "clear_staged_action":
+            self._require_staged_actions().clear("viewer")
+            return self._stage_result()
+        if method == "run_staged_action":
+            staged = self._require_staged_actions()
+            staged.start(
+                self.controller,
+                self.hand,
+                initiator="viewer",
+                viewer_motion=self.motion,
+            )
+            return self._stage_result()
+        if method == "stop_staged_action":
+            self._require_staged_actions().stop("user_stop")
+            return self._stage_result()
         raise ValueError(f"Unknown viewer bridge method: {method}")
 
     def get_state(self) -> dict[str, Any]:
@@ -385,11 +415,42 @@ class ViewerControlService:
             "owner": motion["owner"],
             "error": motion["error"],
             "joints": joints,
+            "staged_action": (
+                self._viewer_staged_state()
+                if self.staged_actions is not None
+                else None
+            ),
         }
 
     def close(self, reason: str = "3D viewer closed") -> None:
+        if self.staged_actions is not None:
+            self.staged_actions.stop_viewer_run()
         self.motion.cancel_all(reason)
         self.motion.wait_for_idle()
+
+    def _require_staged_actions(self) -> StagedActionCoordinator:
+        if self.staged_actions is None:
+            raise ZCANException("Staged actions are unavailable in this viewer session")
+        return self.staged_actions
+
+    def _stage_result(self, _ignored: Any = None) -> dict[str, Any]:
+        self._require_staged_actions()
+        return {"staged_action": self._viewer_staged_state()}
+
+    def _viewer_staged_state(self) -> dict[str, Any]:
+        staged = self._require_staged_actions().state(self.controller, self.hand)
+        return {
+            **staged,
+            "targets": [
+                {
+                    **entry,
+                    "joint": self._viewer_joint_by_canonical.get(
+                        normalize_joint_name(entry["joint"]), entry["joint"]
+                    ),
+                }
+                for entry in staged["targets"]
+            ],
+        }
 
 
 def _move_toward(current: float, target: float, maximum_delta: float) -> float:

@@ -230,6 +230,99 @@ input {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.inspector-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.interaction-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #eef1f2;
+}
+
+.interaction-toggle button,
+.inspector-tabs button,
+.stage-joint-actions button,
+.action-controls button {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #5b666c;
+  font: inherit;
+  cursor: pointer;
+}
+
+.interaction-toggle button {
+  min-width: 43px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 10px;
+  font-weight: 680;
+}
+
+.interaction-toggle button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--cyan-dark);
+  box-shadow: 0 1px 3px rgba(25, 33, 38, 0.12);
+}
+
+.interaction-toggle button:disabled,
+.stage-joint-actions button:disabled,
+.action-controls button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.preview-badge {
+  width: max-content;
+  margin-top: 9px;
+  border: 1px solid rgba(0, 166, 199, 0.3);
+  border-radius: 5px;
+  background: rgba(0, 166, 199, 0.07);
+  color: var(--cyan-dark);
+  padding: 3px 6px;
+  font-size: 8px;
+  font-weight: 760;
+  letter-spacing: 0.09em;
+}
+
+.inspector-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #f3f5f5;
+}
+
+.inspector-tabs button {
+  height: 30px;
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.inspector-tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--graphite);
+  box-shadow: 0 1px 3px rgba(25, 33, 38, 0.1);
+}
+
+#action-count {
+  display: inline-grid;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 3px;
+  place-items: center;
+  border-radius: 8px;
+  background: #dfe5e7;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
 .inspector-kicker {
   color: #717b81;
   font-size: 9px;
@@ -358,6 +451,138 @@ input {
   color: #737d83;
   font-size: 10px;
   line-height: 1.45;
+}
+
+.stage-joint-actions {
+  display: flex;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.stage-joint-actions button,
+.action-controls button {
+  min-height: 32px;
+  border: 1px solid var(--border);
+  background: #f7f8f8;
+  padding: 0 10px;
+  font-size: 10px;
+  font-weight: 680;
+}
+
+.stage-joint-actions button:first-child {
+  flex: 1;
+  border-color: rgba(0, 166, 199, 0.42);
+  color: var(--cyan-dark);
+}
+
+.action-table-wrap {
+  position: relative;
+  min-height: 118px;
+  max-height: 250px;
+  overflow: auto;
+}
+
+.action-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.action-table th,
+.action-table td {
+  overflow: hidden;
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action-table th:first-child,
+.action-table td:first-child {
+  width: 38%;
+  padding-left: 14px;
+  text-align: left;
+}
+
+.action-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f5f6f6;
+  color: #758087;
+  font-size: 8px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.action-table tbody tr {
+  cursor: pointer;
+}
+
+.action-table tbody tr:hover,
+.action-table tbody tr.selected {
+  background: rgba(0, 166, 199, 0.07);
+}
+
+.action-empty {
+  position: absolute;
+  inset: 34px 0 0;
+  display: grid;
+  place-items: center;
+  color: #7a858b;
+  font-size: 11px;
+}
+
+.action-settings,
+.action-status {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+  color: #667178;
+  font-size: 9px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.action-status {
+  min-height: 32px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: #4e5a60;
+}
+
+.action-status[data-state="error"] {
+  color: #a33d3d;
+}
+
+.action-controls {
+  display: grid;
+  grid-template-columns: 0.8fr 1.25fr 0.8fr;
+  gap: 7px;
+  padding: 0 14px 14px;
+}
+
+.action-controls button.primary {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: white;
+}
+
+.action-controls button.danger:not(:disabled) {
+  border-color: rgba(185, 63, 63, 0.36);
+  background: rgba(185, 63, 63, 0.08);
+  color: #a33d3d;
+}
+
+.interaction-toggle button:focus-visible,
+.inspector-tabs button:focus-visible,
+.stage-joint-actions button:focus-visible,
+.action-controls button:focus-visible,
+.action-table tr:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
 }
 
 .connection-detail {
