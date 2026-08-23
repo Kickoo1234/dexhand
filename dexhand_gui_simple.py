@@ -8,6 +8,15 @@ import tkinter as tk
 from dataclasses import replace
 from tkinter import messagebox, ttk
 
+from dexhand_actions import (
+    DashboardMotionGate,
+    DashboardMotionLease,
+    MotionBusyError,
+    OneStepAction,
+    StagedRunSettings,
+    execute_one_step_action,
+    preflight_one_step_action,
+)
 from dexhand_gui_common import (
     FINGER_JOINTS,
     GuiWorkerMixin,
@@ -27,6 +36,8 @@ from dexhand_wrapper import (
     RIGHT_HAND_BASE_ID,
     ZCANException,
     ZCAN_USBCANFD_200U,
+    all_joint_names,
+    joint_display_name,
     resolve_joint,
 )
 from dexhand_simulation import SimulatedDexHandController
@@ -61,6 +72,20 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._connect_button: ttk.Button | None = None
         self._connecting = False
         self._connect_attempt_id = 0
+        self._staged_action = OneStepAction()
+        self._motion_gate = DashboardMotionGate()
+        self._motion_buttons: list[ttk.Button] = []
+        self._stage_tree: ttk.Treeview | None = None
+        self._stage_joint_combo: ttk.Combobox | None = None
+        self._stage_target_spinbox: ttk.Spinbox | None = None
+        self._stage_add_button: ttk.Button | None = None
+        self._stage_remove_button: ttk.Button | None = None
+        self._stage_clear_button: ttk.Button | None = None
+        self._stage_run_button: ttk.Button | None = None
+        self._stage_stop_button: ttk.Button | None = None
+        self._stage_display_to_joint = {
+            joint_display_name(joint): joint for joint in all_joint_names()
+        }
 
         self.dll_var = tk.StringVar(value=str(DexHandConnectionConfig().dll_path))
         self.device_type_var = tk.StringVar(value=str(ZCAN_USBCANFD_200U))
@@ -74,13 +99,29 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self.mode_var = tk.StringVar(value="impedance_grasp")
         self.selected_finger_var = tk.StringVar(value="Index")
         self.activity_filter_var = tk.StringVar(value="All activity")
+        self.stage_joint_var = tk.StringVar(value=joint_display_name(all_joint_names()[0]))
+        self.stage_target_var = tk.DoubleVar(value=0.0)
+        self.stage_settings_var = tk.StringVar(value="")
 
         self._build_ui()
         self.after(50, self._poll_controller_events)
         self.after(50, self._poll_ui_queue)
         self.after(500, self._poll_visualizer_process)
         self.after(250, lambda: self.connect(automatic=True))
+        self.hand_var.trace_add("write", self._on_hand_selection_changed)
+        for setting_var in (
+            self.mode_var,
+            self.speed_var,
+            self.strength_var,
+            self.safety_guard_var,
+        ):
+            setting_var.trace_add("write", self._on_staged_setting_changed)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _make_motion_button(self, parent, **kwargs) -> ttk.Button:
+        button = ttk.Button(parent, **kwargs)
+        self._motion_buttons.append(button)
+        return button
 
     def _build_ui(self) -> None:
         self.columnconfigure(0, weight=1)
@@ -166,7 +207,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=1)
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(1, weight=1)
+        right.rowconfigure(2, weight=1)
 
         status = ttk.LabelFrame(left, text="Status", padding=10)
         status.grid(row=0, column=0, sticky="ew", pady=(0, 10))
@@ -176,7 +217,9 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             row=0, column=1, padx=(10, 6)
         )
         ttk.Button(status, text="Clear Errors", command=self.clear_errors).grid(row=0, column=2, padx=(0, 6))
-        ttk.Button(status, text="Relax Hand", command=self.relax_hand).grid(row=0, column=3, padx=(0, 6))
+        self._make_motion_button(status, text="Relax Hand", command=self.relax_hand).grid(
+            row=0, column=3, padx=(0, 6)
+        )
         self._viewer_button = ttk.Button(
             status,
             text="3D Hand",
@@ -221,7 +264,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         row = 0
         for finger, joints in FINGER_JOINTS.items():
             ttk.Label(fingers, text=finger).grid(row=row, column=0, sticky="w", pady=(6, 2))
-            ttk.Button(
+            self._make_motion_button(
                 fingers,
                 text="Send",
                 command=lambda name=finger: self.send_finger(name),
@@ -255,18 +298,20 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 text=pose_name,
                 command=lambda name=pose_name: self.apply_pose(name),
             ).grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
-        ttk.Button(presets, text="Send Full Pose", command=self.send_full_pose).grid(
+        self._make_motion_button(presets, text="Send Full Pose", command=self.send_full_pose).grid(
             row=2, column=0, columnspan=2, sticky="ew", padx=4, pady=(10, 4)
         )
-        ttk.Button(presets, text="Debug Open", command=self.debug_open_pose).grid(
+        self._make_motion_button(presets, text="Debug Open", command=self.debug_open_pose).grid(
             row=3, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4)
         )
-        ttk.Button(presets, text="Open Assist", command=self.open_assist).grid(
+        self._make_motion_button(presets, text="Open Assist", command=self.open_assist).grid(
             row=4, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4)
         )
 
+        self._build_staged_action_panel(right)
+
         log_frame = ttk.LabelFrame(right, text="Activity", padding=8)
-        log_frame.grid(row=1, column=0, sticky="nsew")
+        log_frame.grid(row=2, column=0, sticky="nsew")
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(1, weight=1)
 
@@ -294,6 +339,344 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
         scrollbar.grid(row=1, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=scrollbar.set)
+
+        self._refresh_staged_action_view()
+
+    def _build_staged_action_panel(self, parent: ttk.Frame) -> None:
+        panel = ttk.LabelFrame(parent, text="Staged Action", padding=8)
+        panel.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        panel.columnconfigure(0, weight=1)
+
+        editor = ttk.Frame(panel)
+        editor.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        editor.columnconfigure(0, weight=1)
+        self._stage_joint_combo = ttk.Combobox(
+            editor,
+            textvariable=self.stage_joint_var,
+            values=tuple(self._stage_display_to_joint),
+            state="readonly",
+            width=19,
+        )
+        self._stage_joint_combo.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._stage_joint_combo.bind("<<ComboboxSelected>>", self._on_stage_joint_selected)
+        self._stage_target_spinbox = ttk.Spinbox(
+            editor,
+            textvariable=self.stage_target_var,
+            from_=0.0,
+            to=100.0,
+            increment=0.5,
+            width=7,
+        )
+        self._stage_target_spinbox.grid(row=0, column=1, padx=(0, 6))
+        ttk.Label(editor, text="deg").grid(row=0, column=2, padx=(0, 6))
+        self._stage_add_button = ttk.Button(
+            editor,
+            text="Add",
+            command=self.add_or_update_staged_joint,
+        )
+        self._stage_add_button.grid(row=0, column=3)
+
+        table = ttk.Frame(panel)
+        table.grid(row=1, column=0, sticky="ew")
+        table.columnconfigure(0, weight=1)
+        self._stage_tree = ttk.Treeview(
+            table,
+            columns=("joint", "target", "live", "delta"),
+            show="headings",
+            selectmode="browse",
+            height=4,
+        )
+        for column, label, width, anchor in (
+            ("joint", "Joint", 125, "w"),
+            ("target", "Target", 60, "e"),
+            ("live", "Live", 60, "e"),
+            ("delta", "Delta", 60, "e"),
+        ):
+            self._stage_tree.heading(column, text=label)
+            self._stage_tree.column(column, width=width, minwidth=48, anchor=anchor)
+        self._stage_tree.grid(row=0, column=0, sticky="ew")
+        stage_scrollbar = ttk.Scrollbar(
+            table,
+            orient=tk.VERTICAL,
+            command=self._stage_tree.yview,
+        )
+        stage_scrollbar.grid(row=0, column=1, sticky="ns")
+        self._stage_tree.configure(yscrollcommand=stage_scrollbar.set)
+        self._stage_tree.bind("<<TreeviewSelect>>", self._on_staged_row_selected)
+
+        edit_controls = ttk.Frame(panel)
+        edit_controls.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        edit_controls.columnconfigure(2, weight=1)
+        self._stage_remove_button = ttk.Button(
+            edit_controls,
+            text="Remove",
+            command=self.remove_staged_joint,
+        )
+        self._stage_remove_button.grid(row=0, column=0, padx=(0, 6))
+        self._stage_clear_button = ttk.Button(
+            edit_controls,
+            text="Clear",
+            command=self.clear_staged_action,
+        )
+        self._stage_clear_button.grid(row=0, column=1)
+        ttk.Label(
+            panel,
+            textvariable=self.stage_settings_var,
+            justify="left",
+        ).grid(row=3, column=0, sticky="w", pady=(6, 0))
+
+        run_controls = ttk.Frame(panel)
+        run_controls.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+        run_controls.columnconfigure(0, weight=1)
+        run_controls.columnconfigure(1, weight=1)
+        self._stage_run_button = self._make_motion_button(
+            run_controls,
+            text="Run Step",
+            command=self.run_staged_action,
+        )
+        self._stage_run_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._stage_stop_button = ttk.Button(
+            run_controls,
+            text="Stop",
+            command=self.stop_staged_action,
+            state="disabled",
+        )
+        self._stage_stop_button.grid(row=0, column=1, sticky="ew")
+        ttk.Label(
+            panel,
+            text="Stop relaxes both motors on each affected board.",
+        ).grid(row=5, column=0, sticky="w", pady=(5, 0))
+
+    def _selected_stage_joint(self) -> str:
+        display = self.stage_joint_var.get()
+        joint = self._stage_display_to_joint.get(display)
+        if joint is None:
+            raise ValueError("Select a valid joint")
+        return joint
+
+    def _on_stage_joint_selected(self, _event: tk.Event | None = None) -> None:
+        joint = self._selected_stage_joint()
+        staged = self._staged_action.get(joint)
+        if staged is not None:
+            self.stage_target_var.set(staged)
+        else:
+            controller = self.controller
+            if controller is not None:
+                feedback = controller.get_latest_joint_feedback(joint, self.hand_var.get())
+                if feedback is not None:
+                    self.stage_target_var.set(max(0.0, min(100.0, feedback.angle)))
+        self._refresh_staged_action_view()
+
+    def _on_staged_row_selected(self, _event: tk.Event | None = None) -> None:
+        tree = self._stage_tree
+        if tree is None or not tree.selection():
+            return
+        joint = tree.selection()[0]
+        self.stage_joint_var.set(joint_display_name(joint))
+        target = self._staged_action.get(joint)
+        if target is not None:
+            self.stage_target_var.set(target)
+        self._refresh_staged_action_view()
+
+    def add_or_update_staged_joint(self) -> None:
+        try:
+            joint = self._selected_stage_joint()
+            existed = self._staged_action.get(joint) is not None
+            self._staged_action.upsert(joint, self.stage_target_var.get(), self.hand_var.get())
+        except Exception as exc:
+            self.status_var.set("Invalid staged target")
+            self._log(f"Could not stage joint: {exc}", major=True)
+            return
+        verb = "Updated" if existed else "Staged"
+        target = self._staged_action.get(joint)
+        self._log(f"{verb} {joint_display_name(joint)} at {target:.2f} deg")
+        self._refresh_staged_action_view(select_joint=joint)
+
+    def remove_staged_joint(self) -> None:
+        tree = self._stage_tree
+        if tree is None or not tree.selection():
+            return
+        joint = tree.selection()[0]
+        if self._staged_action.remove(joint):
+            self._log(f"Removed {joint_display_name(joint)} from staged action")
+        self._refresh_staged_action_view()
+
+    def clear_staged_action(self) -> None:
+        if len(self._staged_action):
+            self._staged_action.clear()
+            self._log("Cleared staged action")
+        self._refresh_staged_action_view()
+
+    def _refresh_staged_action_view(self, select_joint: str | None = None) -> None:
+        tree = self._stage_tree
+        if tree is None:
+            return
+        snapshot = self._staged_action.snapshot(self.hand_var.get())
+        expected = set(snapshot.joints)
+        for item in tree.get_children():
+            if item not in expected:
+                tree.delete(item)
+        controller = self.controller
+        for index, (joint, target) in enumerate(snapshot.targets):
+            live_text = "n/a"
+            delta_text = "n/a"
+            if controller is not None:
+                feedback = controller.get_latest_joint_feedback(joint, snapshot.hand)
+                if feedback is not None:
+                    live_text = f"{feedback.angle:.2f}"
+                    delta_text = f"{target - feedback.angle:+.2f}"
+            values = (joint_display_name(joint), f"{target:.2f}", live_text, delta_text)
+            if tree.exists(joint):
+                tree.item(joint, values=values)
+            else:
+                tree.insert("", "end", iid=joint, values=values)
+            tree.move(joint, "", index)
+        if select_joint is not None and tree.exists(select_joint):
+            tree.selection_set(select_joint)
+            tree.see(select_joint)
+        selected = self._staged_action.get(self._selected_stage_joint())
+        if self._stage_add_button is not None:
+            self._stage_add_button.configure(text="Update" if selected is not None else "Add")
+        current = STRENGTH_PRESETS.get(self.strength_var.get(), 0)
+        self.stage_settings_var.set(
+            f"{self.mode_var.get()} · {self.speed_var.get()} deg/s · "
+            f"{current} mA · {self.safety_guard_var.get()}"
+        )
+        self._refresh_stage_controls()
+
+    def _refresh_stage_controls(self) -> None:
+        active = self._motion_gate.active
+        staged_running = active is not None and active.label == "Staged action"
+        editor_state = "disabled" if staged_running else "normal"
+        if self._stage_joint_combo is not None:
+            self._stage_joint_combo.configure(state="disabled" if staged_running else "readonly")
+        if self._stage_target_spinbox is not None:
+            self._stage_target_spinbox.configure(state=editor_state)
+        for button in (
+            self._stage_add_button,
+            self._stage_remove_button,
+            self._stage_clear_button,
+        ):
+            if button is not None:
+                button.configure(state="disabled" if staged_running else "normal")
+
+        controller_ready = (
+            self.controller is not None
+            and self.controller.is_connected
+            and self.controller.is_receiving
+        )
+        can_run = (
+            active is None
+            and len(self._staged_action) > 0
+            and controller_ready
+            and not self._fault_advice_active
+            and not self._temperature_advice_active
+        )
+        if self._stage_run_button is not None:
+            self._stage_run_button.configure(state="normal" if can_run else "disabled")
+        if self._stage_stop_button is not None:
+            can_stop = staged_running and not active.cancel_event.is_set()
+            self._stage_stop_button.configure(state="normal" if can_stop else "disabled")
+
+    def _set_motion_controls_running(self, running: bool) -> None:
+        for button in self._motion_buttons:
+            button.configure(state="disabled" if running else "normal")
+        self._refresh_stage_controls()
+
+    def _on_hand_selection_changed(self, *_args: object) -> None:
+        hand = self.hand_var.get()
+        if hand not in ("left", "right"):
+            return
+        self._motion_gate.cancel_active("hand_changed")
+        if self._staged_action.bind_hand(hand):
+            self._log("Cleared staged action because the selected hand changed", major=True)
+        self._refresh_staged_action_view()
+
+    def _on_staged_setting_changed(self, *_args: object) -> None:
+        self._refresh_staged_action_view()
+
+    def run_staged_action(self) -> None:
+        try:
+            controller = self._require_controller()
+            if self._fault_advice_active:
+                raise ValueError("Clear motor faults before running a staged action")
+            if self._temperature_advice_active:
+                raise ValueError("Allow the hand to cool before running a staged action")
+            if self._motion_gate.is_busy:
+                active = self._motion_gate.active
+                raise MotionBusyError(f"Motion is busy: {active.label if active else 'unknown'}")
+            if self._viewer_control is not None:
+                viewer_motion = self._viewer_control.motion.snapshot()
+                if viewer_motion["busy"]:
+                    raise MotionBusyError(f"Motion is busy: {viewer_motion['owner']}")
+
+            hand = self.hand_var.get()
+            snapshot = self._staged_action.snapshot(hand)
+            mode = self.mode_var.get()
+            speed = float(self.speed_var.get())
+            current = STRENGTH_PRESETS[self.strength_var.get()]
+            safety_guard = self._safety_guard_degrees()
+            self._apply_safety_guard_to_controller(controller)
+            board_ids = preflight_one_step_action(
+                controller,
+                snapshot,
+                control_mode=mode,
+                velocity_degrees_per_second=speed,
+                current=current,
+                safety_guard_degrees=safety_guard,
+                now_monotonic=time.monotonic(),
+            )
+            run_settings = StagedRunSettings(
+                control_mode=mode,
+                velocity_degrees_per_second=speed,
+                current=current,
+                safety_guard_degrees=safety_guard,
+            )
+        except Exception as exc:
+            self.status_var.set("Staged action not ready")
+            self._log(f"STAGED ACTION BLOCKED: {exc}", major=True)
+            self._refresh_stage_controls()
+            return
+
+        targets_text = ", ".join(
+            f"{joint_display_name(joint)}={target:.2f}deg"
+            for joint, target in snapshot.targets
+        )
+        self._log(
+            f"Running staged action via synchronized broadcast: {targets_text}; "
+            f"mode={mode}, speed={speed:.2f}deg/s, current={current}mA, "
+            f"guard={safety_guard:.2f}deg"
+        )
+
+        def work(lease: DashboardMotionLease) -> None:
+            result = execute_one_step_action(
+                controller,
+                snapshot,
+                run_settings,
+                board_ids,
+                lease,
+            )
+            self.ui_queue.put(
+                (
+                    "staged_action_done",
+                    {
+                        "sent": result.sent_frames,
+                        "cancel_reason": result.cancel_reason,
+                        "relaxed_boards": result.relaxed_boards,
+                    },
+                )
+            )
+
+        self._run_motion_worker("Staged action...", work, cancellable=True)
+
+    def stop_staged_action(self) -> None:
+        active = self._motion_gate.active
+        if active is None or active.label != "Staged action":
+            return
+        if active.request_cancel("user_stop"):
+            self.status_var.set("Stopping staged action...")
+            self._log("Stopping staged action; affected boards will be relaxed")
+        self._refresh_stage_controls()
 
     def _on_finger_mousewheel(self, event: tk.Event) -> str | None:
         canvas = self._finger_canvas
@@ -380,6 +763,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
     def disconnect(self) -> None:
         self._connect_attempt_id += 1
         self._connecting = False
+        self._motion_gate.cancel_active("disconnect")
         self._shutdown_viewer_session()
         controller = self.controller
         self.controller = None
@@ -391,6 +775,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._connect_button.configure(state="normal")
         self.status_var.set("Disconnected")
         self._log("Disconnected")
+        self._refresh_staged_action_view()
 
     def open_3d_viewer(self) -> None:
         controller = self._require_controller()
@@ -482,6 +867,14 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             if self._viewer_control is not None
             else {"busy": False, "owner": None, "joint": None, "target_deg": None, "error": None}
         )
+        dashboard_motion = self._motion_gate.active
+        motion_state = {
+            **motion_state,
+            "dashboard_owner": dashboard_motion.label if dashboard_motion is not None else None,
+            "dashboard_cancel_reason": (
+                dashboard_motion.cancel_reason if dashboard_motion is not None else None
+            ),
+        }
         return build_diagnostic_report(
             controller,
             self.hand_var.get(),
@@ -604,25 +997,13 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
         def work() -> None:
             base_id = LEFT_HAND_BASE_ID if hand == "left" else RIGHT_HAND_BASE_ID
-            relaxed = 0
-            for board_id in range(base_id, base_id + NUM_BOARDS_PER_HAND):
-                feedback = controller.get_latest_feedback(board_id)
-                if feedback is None:
-                    continue
-                preview = controller.preview_motor_command(
-                    board_id=board_id,
-                    control_mode="zero_torque",
-                    motor_enable=0x00,
-                    motor1_pos=feedback.motor1.position,
-                    motor2_pos=feedback.motor2.position,
-                    motor1_speed=0,
-                    motor2_speed=0,
-                    motor1_current=10,
-                    motor2_current=10,
-                )
-                controller.send_previewed_motor_command(preview)
-                relaxed += 1
-            self.ui_queue.put(("relaxed", relaxed))
+            board_ids = [
+                board_id
+                for board_id in range(base_id, base_id + NUM_BOARDS_PER_HAND)
+                if controller.get_latest_feedback(board_id) is not None
+            ]
+            previews = controller.relax_boards(board_ids)
+            self.ui_queue.put(("relaxed", len(previews)))
 
         self._run_motion_worker("Relaxing hand...", work)
 
@@ -651,17 +1032,31 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
         self._run_motion_worker(status + "...", work)
 
-    def _run_motion_worker(self, status: str, func) -> None:
+    def _run_motion_worker(self, status: str, func, cancellable: bool = False) -> None:
+        label = status.rstrip(".")
+        try:
+            lease = self._motion_gate.begin(label, cancellable=cancellable)
+        except MotionBusyError as exc:
+            self.status_var.set("Motion busy")
+            self._log(str(exc), major=True)
+            return
+        self._set_motion_controls_running(True)
+
         def exclusive_work() -> None:
             control = self._viewer_control
             owner: str | None = None
-            if control is not None:
-                owner = control.motion.begin_dashboard_motion(status.rstrip("."))
             try:
-                func()
+                if control is not None:
+                    owner = control.motion.begin_dashboard_motion(label)
+                if cancellable:
+                    func(lease)
+                else:
+                    func()
             finally:
                 if control is not None and owner is not None:
                     control.motion.end_dashboard_motion(owner)
+                self._motion_gate.end(lease)
+                self.ui_queue.put(("motion_finished", lease.token))
 
         self.run_worker(status, exclusive_work)
 
@@ -687,6 +1082,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             if controller.last_receive_error is not None:
                 self._log(f"Receive stopped: {controller.last_receive_error}", major=True)
                 self.status_var.set("Receive error")
+                self._motion_gate.cancel_active("receive_error")
                 if self._viewer_control is not None:
                     self._viewer_control.motion.cancel_all("Background feedback receive stopped")
         self.after(50, self._poll_controller_events)
@@ -775,6 +1171,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                     "stronger response or matched the current preference.",
                     major=True,
                 )
+            self._refresh_staged_action_view()
         elif kind == "connect_failed":
             attempt_id, error, automatic = payload  # type: ignore[misc]
             if attempt_id != self._connect_attempt_id:
@@ -787,10 +1184,12 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._log(f"{label} failed: {error}", major=True)
             if not automatic:
                 messagebox.showerror("DexHand Connection", str(error))
+            self._refresh_stage_controls()
         elif kind == "errors_cleared":
             self._fault_advice_active = False
             self.status_var.set("Connected and receiving")
             self._log("Errors cleared; motion commands can be tried again")
+            self._refresh_stage_controls()
         elif kind == "pose_sent":
             self.status_var.set("Connected and receiving")
             previews, speed = payload  # type: ignore[misc]
@@ -815,6 +1214,34 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         elif kind == "relaxed":
             self.status_var.set("Connected and receiving")
             self._log(f"Relaxed {payload} boards")
+        elif kind == "staged_action_done":
+            result = payload  # type: ignore[assignment]
+            reason = result["cancel_reason"]
+            if reason is None:
+                self.status_var.set("Staged action complete")
+                self._log(
+                    f"Staged action complete: sent {result['sent']} synchronized broadcast frames"
+                )
+            elif reason == "user_stop":
+                boards = result["relaxed_boards"]
+                formatted = ", ".join(f"0x{board_id:02X}" for board_id in boards) or "none"
+                self.status_var.set("Staged action stopped")
+                self._log(
+                    f"Staged action stopped after {result['sent']} broadcast frames; "
+                    f"relaxed affected boards: {formatted}",
+                    major=True,
+                )
+            else:
+                self.status_var.set("Staged action cancelled")
+                self._log(
+                    f"Staged action cancelled ({reason}) after {result['sent']} broadcast frames; "
+                    "no additional relax command was sent",
+                    major=True,
+                )
+        elif kind == "motion_finished":
+            if not self._motion_gate.is_busy:
+                self._set_motion_controls_running(False)
+            self._refresh_staged_action_view()
         elif kind == "viewer_target":
             joint, target = payload  # type: ignore[misc]
             if joint in self.joint_vars:
@@ -822,6 +1249,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         elif kind == "error":
             self.status_var.set("Error")
             self._log(str(payload), major=True)
+            self._refresh_stage_controls()
             messagebox.showerror("DexHand Error", str(payload))
 
     def _handle_event(self, event: DexHandEvent) -> None:
@@ -829,6 +1257,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._update_live_feedback()
         elif event.kind == "error":
             self._log(event.description, major=True)
+            self._motion_gate.cancel_active("motor_fault")
             self._last_fault_event = event
             self._recent_fault_events.append(event)
             del self._recent_fault_events[:-20]
@@ -852,6 +1281,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 major=True,
             )
             if "motor_temperature_high" in event.description and not self._temperature_advice_active:
+                self._motion_gate.cancel_active("temperature_warning")
                 if self._viewer_control is not None:
                     self._viewer_control.motion.cancel_all("Motor temperature warning")
                 self._temperature_advice_active = True
@@ -871,6 +1301,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             feedback = controller.get_latest_joint_feedback(joint, hand)
             if feedback is not None:
                 live_var.set(f"live {feedback.angle:.2f} deg")
+        self._refresh_staged_action_view()
 
     def _require_controller(self) -> DexHandController:
         if self.controller is None or not self.controller.is_connected:

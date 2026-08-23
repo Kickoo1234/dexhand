@@ -1,4 +1,5 @@
 import unittest
+import threading
 from unittest.mock import patch
 
 from dexhand_controller import DexHandConnectionConfig, DexHandController
@@ -137,6 +138,16 @@ class ControllerSafetyGuardTests(unittest.TestCase):
         self.assertEqual(previews[0].motor2_speed, 0)
         self.assertEqual(previews[0].motor2_current, 10)
 
+    def test_relax_boards_deduplicates_and_does_not_touch_other_boards(self) -> None:
+        previews = self.controller.relax_boards([0x03, 0x03])
+
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(previews[0].board_id, 0x03)
+        self.assertEqual(previews[0].control_mode, "zero_torque")
+        self.assertEqual(previews[0].motor_enable, 0x00)
+        self.assertEqual(previews[0].motor1_pos, 1000)
+        self.assertEqual(previews[0].motor2_pos, 2000)
+
     def test_joint_trajectory_streams_frames_by_degrees_per_second(self) -> None:
         self.controller.config = DexHandConnectionConfig(
             motion_max_angle_delta=100.0,
@@ -189,6 +200,44 @@ class ControllerSafetyGuardTests(unittest.TestCase):
         self.assertTrue(all(frame.can_id == BROADCAST_FRAME_ID for frame in self.fake_can.transmitted))
         self.assertEqual(previews[-1].target_angles["ff_mcp"], 40.0)
         self.assertEqual(previews[-1].currents["ff_mcp"], 30)
+
+    def test_multi_board_trajectory_uses_one_broadcast_per_sample(self) -> None:
+        self.controller.config = DexHandConnectionConfig(
+            motion_max_angle_delta=100.0,
+            motion_max_current=50,
+        )
+        with self.controller._state_lock:
+            self.controller._latest_feedback[0x04] = _feedback(0x04)
+
+        with patch("dexhand_controller.time.sleep"):
+            previews = self.controller.send_joint_trajectory(
+                {"index_dip": 12.0, "middle_mcp": 22.0},
+                hand="left",
+                velocity_degrees_per_second=10.0,
+                update_hz=10.0,
+                current=20,
+                use_broadcast=True,
+            )
+
+        self.assertEqual(len(previews), 2)
+        self.assertEqual(len(self.fake_can.transmitted), 2)
+        self.assertTrue(
+            all(set(preview.enabled_joints) == {"ff_dip", "mf_mcp"} for preview in previews)
+        )
+
+    def test_pre_cancelled_controller_trajectory_sends_no_frames(self) -> None:
+        cancel_event = threading.Event()
+        cancel_event.set()
+
+        previews = self.controller.send_joint_trajectory(
+            {"index_mcp": 22.0},
+            hand="left",
+            cancel_event=cancel_event,
+            use_broadcast=True,
+        )
+
+        self.assertEqual(previews, [])
+        self.assertEqual(self.fake_can.transmitted, [])
 
 
 if __name__ == "__main__":

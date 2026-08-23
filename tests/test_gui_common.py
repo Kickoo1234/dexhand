@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from dexhand_gui_common import SAFETY_GUARD_PRESETS, SIMPLE_POSES, choose_detected_hand
 from dexhand_protocol import HandProbeResult
@@ -64,6 +65,21 @@ class HandDetectionTests(unittest.TestCase):
     def test_rejects_absent_hand(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "No DexHand boards responded"):
             choose_detected_hand(self._result(0, 0))
+
+
+class SimpleDashboardStagingAssetTests(unittest.TestCase):
+    def test_simple_dashboard_exposes_one_step_builder_and_keeps_viewer_rpc_unchanged(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "dexhand_gui_simple.py").read_text(encoding="utf-8")
+        action_source = (root / "dexhand_actions.py").read_text(encoding="utf-8")
+        interaction = (root / "dexhand_visualizer" / "web" / "interaction-controller.js").read_text(
+            encoding="utf-8"
+        )
+
+        for label in ("Staged Action", "Run Step", "Stop", "Add", "Remove", "Clear"):
+            self.assertIn(label, source)
+        self.assertIn("use_broadcast=True", action_source)
+        self.assertNotIn("staged_action", interaction)
 
 
 if __name__ == "__main__":

@@ -86,6 +86,21 @@ viewer drag from overlapping a dashboard trajectory. Closing the viewer,
 disconnecting, changing the selected hand, losing feedback, or encountering a
 motor error stops the interactive command stream.
 
+## One-Step Staged Actions
+
+The Simple Dashboard's **Staged Action** panel builds one synchronized endpoint
+across any subset of the 12 joints. Choose a joint and target, use **Add** (or
+**Update** for an existing joint), review Target/Live/Delta in the table, then
+choose **Run Step**. Each joint can appear only once in the action, and the
+action stays staged for repeated runs until **Clear** is used.
+
+Staged runs use the current dashboard mode, speed, strength, and safety guard.
+They stream cubic 50 Hz samples as a single broadcast CAN-FD frame per sample,
+so selected joints progress together. **Stop** cancels the stream and applies
+the existing zero-torque behavior to every affected two-motor board; a paired
+motor on the same board is therefore relaxed too. Staging is session-only and
+is not exposed through the 3D viewer.
+
 The Simple Dashboard automatically opens the configured CAN-FD adapter at
 startup and performs a read-only firmware probe across both hand address ranges.
 It selects the side with the most responding boards, enables periodic feedback,
@@ -152,6 +167,7 @@ python .\dexhand_wrapper.py --dll ".\dep\zlgcan.dll" scan
 - `dexhand_protocol.py`: protocol constants, board/joint mapping, encoders, decoders
 - `dexhand_transport.py`: ZLG CAN-FD `ctypes` transport
 - `dexhand_controller.py`: guarded high-level controller and background receive
+- `dexhand_actions.py`: one-step action state, preflight, execution, and motion ownership
 - `dexhand_diagnostics.py`: fault correlation and copyable telemetry snapshots
 - `dexhand_calibration.py`: conservative single-joint calibration sweeps
 - `dexhand_cli.py`: command-line interface

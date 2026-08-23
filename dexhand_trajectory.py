@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -114,11 +115,14 @@ def execute_trajectory(
     firmware_speed: int = DEFAULT_MOTOR_SPEED,
     current: int = DEFAULT_MOTOR_CURRENT,
     use_broadcast: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> list[MotorCommandPreview | BroadcastCommandPreview]:
     sent: list[MotorCommandPreview | BroadcastCommandPreview] = []
     started = time.monotonic()
 
     for sample_time, stage_targets in sample_trajectory(plan):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         sent.extend(
             controller.send_joint_stage(
                 stage_angles=stage_targets,
@@ -131,7 +135,10 @@ def execute_trajectory(
         )
         sleep_seconds = started + sample_time - time.monotonic()
         if sleep_seconds > 0:
-            time.sleep(sleep_seconds)
+            if cancel_event is None:
+                time.sleep(sleep_seconds)
+            elif cancel_event.wait(sleep_seconds):
+                break
 
     return sent
 

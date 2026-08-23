@@ -24,6 +24,7 @@ dexhand-3d = "dexhand_visualizer:main"
 [tool.setuptools]
 packages = ["dexhand_visualizer"]
 py-modules = [
+    "dexhand_actions",
     "dexhand_calibration",
     "dexhand_cli",
     "dexhand_controller",

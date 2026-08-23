@@ -291,6 +291,43 @@ class SimulatedDexHandController:
         current: int = DEFAULT_MOTOR_CURRENT,
         use_broadcast: bool = False,
     ) -> list[MotorCommandPreview | BroadcastCommandPreview]:
+        if use_broadcast:
+            self._require_motion_ready()
+            if current > self.config.motion_max_current:
+                raise ZCANException("Motion current exceeds configured safety limit")
+            peer_angles = {
+                joint: self.get_latest_joint_feedback(joint, hand).angle  # type: ignore[union-attr]
+                for joint in all_joint_names()
+            }
+            preview = preview_broadcast_joint_command(
+                target_angles=stage_angles,
+                hand=hand,
+                control_mode=control_mode,
+                speeds={joint: firmware_speed for joint in stage_angles},
+                currents={joint: current for joint in stage_angles},
+                peer_angles=peer_angles,
+                tx_flags=self.config.tx_flags,
+            )
+            board_angles: dict[int, list[float]] = {}
+            for joint, angle in stage_angles.items():
+                address = resolve_joint(joint, hand)
+                feedback = self.get_latest_feedback(address.board_id)
+                if feedback is None:
+                    raise ZCANException(f"No live feedback available for board 0x{address.board_id:02X}")
+                angles = board_angles.setdefault(
+                    address.board_id,
+                    [feedback.motor1.angle, feedback.motor2.angle],
+                )
+                angles[address.motor_number - 1] = angle
+            for board_id, (motor1_angle, motor2_angle) in board_angles.items():
+                self._set_board_angles(board_id, motor1_angle, motor2_angle)
+                with self._state_lock:
+                    self._last_motion_commands[board_id] = MotionCommandRecord(
+                        preview=preview,
+                        sent_at=time.monotonic(),
+                    )
+            return [preview]
+
         previews: list[MotorCommandPreview | BroadcastCommandPreview] = []
         board_targets: dict[int, dict[int, float]] = {}
         for joint, angle in stage_angles.items():
@@ -343,7 +380,29 @@ class SimulatedDexHandController:
             firmware_speed=kwargs.pop("firmware_speed", DEFAULT_MOTOR_SPEED),
             current=kwargs.pop("current", DEFAULT_MOTOR_CURRENT),
             use_broadcast=kwargs.pop("use_broadcast", False),
+            cancel_event=kwargs.pop("cancel_event", None),
         )
+
+    def relax_boards(self, board_ids) -> list[MotorCommandPreview]:
+        previews: list[MotorCommandPreview] = []
+        for board_id in sorted(set(board_ids)):
+            feedback = self.get_latest_feedback(board_id)
+            if feedback is None:
+                raise ZCANException(f"No live feedback available for board 0x{board_id:02X}")
+            preview = self.preview_motor_command(
+                board_id=board_id,
+                control_mode="zero_torque",
+                motor_enable=0x00,
+                motor1_pos=feedback.motor1.position,
+                motor2_pos=feedback.motor2.position,
+                motor1_speed=0,
+                motor2_speed=0,
+                motor1_current=10,
+                motor2_current=10,
+            )
+            self.send_previewed_motor_command(preview)
+            previews.append(preview)
+        return previews
 
     def get_latest_joint_feedback(self, joint_name: str, hand: str = "left") -> Optional[MotorFeedback]:
         address = resolve_joint(joint_name, hand)

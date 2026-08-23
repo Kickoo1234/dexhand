@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from dexhand_protocol import (
     CANFD_BRS,
@@ -356,6 +356,7 @@ class DexHandController:
         firmware_speed: int = DEFAULT_MOTOR_SPEED,
         current: int = DEFAULT_MOTOR_CURRENT,
         use_broadcast: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> list[MotorCommandPreview | BroadcastCommandPreview]:
         """Stream a named-joint trajectory using wrapper-level velocity control.
 
@@ -406,7 +407,30 @@ class DexHandController:
             firmware_speed=firmware_speed,
             current=current,
             use_broadcast=use_broadcast,
+            cancel_event=cancel_event,
         )
+
+    def relax_boards(self, board_ids: Iterable[int]) -> list[MotorCommandPreview]:
+        """Apply the dashboard's proven board-level zero-torque command."""
+        previews: list[MotorCommandPreview] = []
+        for board_id in sorted(set(board_ids)):
+            feedback = self.get_latest_feedback(board_id)
+            if feedback is None:
+                raise ZCANException(f"No live feedback available for board 0x{board_id:02X}")
+            preview = self.preview_motor_command(
+                board_id=board_id,
+                control_mode="zero_torque",
+                motor_enable=0x00,
+                motor1_pos=feedback.motor1.position,
+                motor2_pos=feedback.motor2.position,
+                motor1_speed=0,
+                motor2_speed=0,
+                motor1_current=10,
+                motor2_current=10,
+            )
+            self.send_previewed_motor_command(preview)
+            previews.append(preview)
+        return previews
 
     def get_latest_joint_feedback(
         self,
