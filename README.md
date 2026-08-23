@@ -95,8 +95,9 @@ choose **Run Step**. Each joint can appear only once in the action, and the
 action stays staged for repeated runs until **Clear** is used.
 
 Staged runs use the current dashboard mode, speed, strength, and safety guard.
-They stream cubic 50 Hz samples as a single broadcast CAN-FD frame per sample,
-so selected joints progress together. **Stop** cancels the stream and applies
+They stream cubic 50 Hz synchronized setpoints through the proven per-board
+command path, so selected joints progress together on firmware that ignores
+broadcast motion frames. **Stop** cancels the stream and applies
 the existing zero-torque behavior to every affected two-motor board; a paired
 motor on the same board is therefore relaxed too. Staging is session-only and
 is not exposed through the 3D viewer.

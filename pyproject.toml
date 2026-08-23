@@ -33,6 +33,7 @@ py-modules = [
     "dexhand_gui_common",
     "dexhand_gui_expert",
     "dexhand_gui_simple",
+    "dexhand_gui_style",
     "dexhand_live_control",
     "dexhand_protocol",
     "dexhand_reactive",

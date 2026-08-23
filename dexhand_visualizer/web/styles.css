@@ -423,6 +423,29 @@ input {
   display: none !important;
 }
 
+#viewer[data-mode="preview"] .viewer-header,
+#viewer[data-mode="preview"] .viewer-tools,
+#viewer[data-mode="preview"] .inspector,
+#viewer[data-mode="preview"] .connection-detail,
+#viewer[data-mode="preview"] .joint-tooltip,
+#viewer[data-mode="preview"] .board-labels {
+  display: none !important;
+}
+
+#viewer[data-mode="preview"] #scene {
+  cursor: grab;
+}
+
+#viewer[data-mode="preview"] {
+  /* The un-prefixed min-width/min-height above exist so the pop-out
+     viewer's toolbar/inspector chrome never gets crushed -- preview mode
+     hides all of that and can legitimately be much smaller (a dashboard
+     card), so the floor would otherwise force the canvas to render at a
+     taller aspect than the actual embedded window and get cropped. */
+  min-width: 0;
+  min-height: 0;
+}
+
 @media (max-width: 760px), (max-height: 590px) {
   .viewer-header {
     top: 16px;

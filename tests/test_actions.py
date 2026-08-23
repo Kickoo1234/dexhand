@@ -85,14 +85,21 @@ class _RunController:
     is_connected = True
     is_receiving = True
 
-    def __init__(self, lease, cancel_reason: str | None) -> None:
+    def __init__(self, lease, cancel_reason: str | None, motion_after: float = 0.0) -> None:
         self.lease = lease
         self.cancel_reason = cancel_reason
         self.trajectory_kwargs = None
         self.relaxed = []
+        self.motion_after = motion_after
+        self.trajectory_sent = False
+
+    def get_latest_joint_feedback(self, joint, hand):
+        angle = self.motion_after if self.trajectory_sent else 0.0
+        return type("Feedback", (), {"angle": angle})()
 
     def send_joint_trajectory(self, **kwargs):
         self.trajectory_kwargs = kwargs
+        self.trajectory_sent = True
         if self.cancel_reason is not None:
             self.lease.request_cancel(self.cancel_reason)
         return [object(), object()]
@@ -103,12 +110,12 @@ class _RunController:
 
 
 class OneStepExecutionTests(unittest.TestCase):
-    def _run(self, cancel_reason: str | None):
+    def _run(self, cancel_reason: str | None, motion_after: float = 0.0):
         action = OneStepAction()
         action.upsert("index_dip", 20.0, "left")
         gate = DashboardMotionGate()
         lease = gate.begin("Staged action", cancellable=True)
-        controller = _RunController(lease, cancel_reason)
+        controller = _RunController(lease, cancel_reason, motion_after)
         result = execute_one_step_action(
             controller,
             action.snapshot(),
@@ -118,12 +125,25 @@ class OneStepExecutionTests(unittest.TestCase):
         )
         return controller, result
 
-    def test_uses_broadcast_and_relaxes_boards_for_user_stop(self) -> None:
+    def test_uses_hardware_compatible_board_commands_and_relaxes_on_user_stop(self) -> None:
         controller, result = self._run("user_stop")
 
-        self.assertTrue(controller.trajectory_kwargs["use_broadcast"])
+        self.assertFalse(controller.trajectory_kwargs["use_broadcast"])
         self.assertEqual(controller.relaxed, [0x03])
         self.assertEqual(result.relaxed_boards, (0x03,))
+        self.assertEqual(result.completed_samples, 2)
+
+    def test_reports_when_transmission_produced_no_measured_motion(self) -> None:
+        _controller, result = self._run(None)
+
+        self.assertFalse(result.motion_observed)
+        self.assertEqual(result.max_measured_movement_degrees, 0.0)
+
+    def test_reports_measured_motion(self) -> None:
+        _controller, result = self._run(None, motion_after=3.0)
+
+        self.assertTrue(result.motion_observed)
+        self.assertEqual(result.max_measured_movement_degrees, 3.0)
 
     def test_fault_cancellation_does_not_send_relax(self) -> None:
         controller, result = self._run("motor_fault")

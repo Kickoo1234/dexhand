@@ -51,8 +51,11 @@ class StagedRunSettings:
 @dataclass(frozen=True)
 class StagedRunResult:
     sent_frames: int
+    completed_samples: int
     cancel_reason: Optional[str]
     relaxed_boards: tuple[int, ...]
+    motion_observed: Optional[bool]
+    max_measured_movement_degrees: Optional[float]
 
 
 class OneStepAction:
@@ -243,6 +246,16 @@ def execute_one_step_action(
     lease: DashboardMotionLease,
 ) -> StagedRunResult:
     """Run a preflighted snapshot and apply board relax only for a user Stop."""
+    starting_angles: dict[str, float] = {}
+    for joint, _target in snapshot.targets:
+        feedback = controller.get_latest_joint_feedback(joint, snapshot.hand)
+        if feedback is not None and math.isfinite(feedback.angle):
+            starting_angles[joint] = float(feedback.angle)
+
+    # The current DexHand021 firmware accepts broadcast CAN-FD transmissions
+    # without applying their motor targets.  Keep the joints synchronized at
+    # the trajectory/sample level, but use the proven per-board command path
+    # so the physical hand actually moves.
     sent = controller.send_joint_trajectory(
         targets=snapshot.as_dict(),
         hand=snapshot.hand,
@@ -253,15 +266,36 @@ def execute_one_step_action(
         minimum_lookahead_degrees=settings.minimum_lookahead_degrees,
         firmware_speed=settings.firmware_speed,
         current=settings.current,
-        use_broadcast=True,
+        use_broadcast=False,
         cancel_event=lease.cancel_event,
     )
     reason = lease.cancel_reason
     relaxed = []
     if reason == "user_stop" and controller.is_connected and controller.is_receiving:
         relaxed = controller.relax_boards(board_ids)
+    measured_movements: list[float] = []
+    intended_movements: list[float] = []
+    if reason is None:
+        for joint, target in snapshot.targets:
+            start = starting_angles.get(joint)
+            feedback = controller.get_latest_joint_feedback(joint, snapshot.hand)
+            if start is None or feedback is None or not math.isfinite(feedback.angle):
+                continue
+            measured_movements.append(abs(float(feedback.angle) - start))
+            intended_movements.append(abs(target - start))
+    max_measured = max(measured_movements) if measured_movements else None
+    requires_motion = bool(intended_movements) and max(intended_movements) >= 1.0
+    motion_observed = (
+        max_measured >= 0.25
+        if reason is None and requires_motion and max_measured is not None
+        else None
+    )
+
     return StagedRunResult(
         sent_frames=len(sent),
+        completed_samples=len(sent) // len(board_ids) if board_ids else 0,
         cancel_reason=reason,
         relaxed_boards=tuple(preview.board_id for preview in relaxed),
+        motion_observed=motion_observed,
+        max_measured_movement_degrees=max_measured,
     )

@@ -25,8 +25,8 @@ SAFETY_GUARD_PRESETS = {
 
 
 FINGER_JOINTS = {
-    "Thumb": ("thumb_dip", "thumb_mcp"),
-    "Palm": ("thumb_rotation", "finger_spread"),
+    "Thumb": ("thumb_rotation", "thumb_dip", "thumb_mcp"),
+    "Spread": ("finger_spread",),
     "Index": ("index_dip", "index_mcp"),
     "Middle": ("middle_dip", "middle_mcp"),
     "Ring": ("ring_dip", "ring_mcp"),

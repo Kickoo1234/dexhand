@@ -71,14 +71,17 @@ class SimpleDashboardStagingAssetTests(unittest.TestCase):
     def test_simple_dashboard_exposes_one_step_builder_and_keeps_viewer_rpc_unchanged(self) -> None:
         root = Path(__file__).resolve().parents[1]
         source = (root / "dexhand_gui_simple.py").read_text(encoding="utf-8")
-        action_source = (root / "dexhand_actions.py").read_text(encoding="utf-8")
         interaction = (root / "dexhand_visualizer" / "web" / "interaction-controller.js").read_text(
             encoding="utf-8"
         )
 
         for label in ("Staged Action", "Run Step", "Stop", "Add", "Remove", "Clear"):
             self.assertIn(label, source)
-        self.assertIn("use_broadcast=True", action_source)
+        self.assertIn("synchronized 50 Hz setpoints", source)
+        self.assertIn("Restarting the existing 3D viewer session", source)
+        self.assertIn("finally:\n                # A timeout or malformed clear-error response", source)
+        self.assertIn('cancel_event=lease.cancel_event', source)
+        self.assertIn('work, cancellable=True', source)
         self.assertNotIn("staged_action", interaction)
 
 

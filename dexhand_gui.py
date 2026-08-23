@@ -23,12 +23,12 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.mode == "simple":
-        from dexhand_gui_simple import DexHandSimpleDashboard
+        from dexhand_gui_simple import run_dashboard
 
-        app = DexHandSimpleDashboard(simulate=args.simulate)
+        run_dashboard(simulate=args.simulate)
     else:
         app = DexHandDashboard(simulate=args.simulate)
-    app.mainloop()
+        app.mainloop()
 
 
 if __name__ == "__main__":

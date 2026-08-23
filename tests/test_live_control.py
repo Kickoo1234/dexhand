@@ -125,6 +125,17 @@ class ViewerControlTests(unittest.TestCase):
         owner = self.service.motion.begin_dashboard_motion("pose")
         self.service.motion.end_dashboard_motion(owner)
 
+    def test_cancel_all_releases_drag_for_recovery_operation(self) -> None:
+        self.service.motion.begin_drag("index_mcp", 1)
+        self.service.motion.update_drag("index_mcp", 5.0, 2)
+
+        self.service.motion.cancel_all("Clearing motor errors")
+        self.service.motion.wait_for_idle(timeout=1.0)
+
+        self.assertIsNone(self.service.motion.active_owner)
+        owner = self.service.motion.begin_dashboard_motion("clear errors")
+        self.service.motion.end_dashboard_motion(owner)
+
 
 class SimulatedViewerIntegrationTests(unittest.TestCase):
     def test_simulated_controller_feedback_and_drag_flow_through_service(self) -> None:

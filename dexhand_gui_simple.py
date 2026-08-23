@@ -1,4 +1,4 @@
-"""Simple named-joint DexHand021 dashboard."""
+"""DexHand021 Control Center dashboard."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import queue
 import time
 import tkinter as tk
 from dataclasses import replace
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from dexhand_actions import (
     DashboardMotionGate,
@@ -25,6 +25,7 @@ from dexhand_gui_common import (
     STRENGTH_PRESETS,
     choose_detected_hand,
 )
+from dexhand_gui_style import CANVAS_BG, CARD_BG, RoundedCard, configure_style
 from dexhand_diagnostics import build_diagnostic_report, fault_action
 from dexhand_wrapper import (
     CONTROL_MODES,
@@ -43,23 +44,38 @@ from dexhand_wrapper import (
 from dexhand_simulation import SimulatedDexHandController
 from dexhand_live_control import ViewerControlService, ViewerMotionSettings
 from dexhand_visualizer.bridge import ViewerBridgeServer
+from dexhand_visualizer.embedded_view import EmbeddedHandView, run_on_sta_thread
 from dexhand_visualizer.launcher import ViewerProcessManager
 from dexhand_visualizer.metadata import build_joint_metadata
+
+
+def _joint_column(joint: str) -> str:
+    """Which Finger Targets table column a joint belongs in.
+
+    Only the thumb has a rotation joint, and finger_spread is a single
+    shared motor (not one per finger) -- see dexhand_gui_common.FINGER_JOINTS.
+    """
+    if joint == "finger_spread" or joint.endswith("_rotation"):
+        return "rotation"
+    if joint.endswith("_dip"):
+        return "dip"
+    if joint.endswith("_mcp"):
+        return "mcp"
+    raise ValueError(f"Unrecognized joint for finger-targets column: {joint}")
 
 
 class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
     def __init__(self, simulate: bool = False) -> None:
         super().__init__()
         self.simulate = simulate
-        self.title("DexHand021 Simple Dashboard" + (" [SIM]" if simulate else ""))
-        self.geometry("1040x720")
-        self.minsize(900, 620)
+        self.title("DexHand021 Control Center" + (" [SIM]" if simulate else ""))
+        self.geometry("1400x880")
+        self.minsize(1150, 720)
 
         self.controller: DexHandController | None = None
         self.ui_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self.joint_vars: dict[str, tk.DoubleVar] = {}
         self.joint_live_vars: dict[str, tk.StringVar] = {}
-        self._finger_canvas: tk.Canvas | None = None
         self._fault_advice_active = False
         self._temperature_advice_active = False
         self._last_fault_event: DexHandEvent | None = None
@@ -87,6 +103,13 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             joint_display_name(joint): joint for joint in all_joint_names()
         }
 
+        self._pages: dict[str, ttk.Frame] = {}
+        self._nav_buttons: dict[str, ttk.Button] = {}
+        self._current_page = "Control"
+        self._preview_compact: EmbeddedHandView | None = None
+        self._preview_large: EmbeddedHandView | None = None
+        self._preview_large_holder: ttk.Frame | None = None
+
         self.dll_var = tk.StringVar(value=str(DexHandConnectionConfig().dll_path))
         self.device_type_var = tk.StringVar(value=str(ZCAN_USBCANFD_200U))
         self.device_index_var = tk.StringVar(value="0")
@@ -97,18 +120,20 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self.safety_guard_var = tk.StringVar(value="Trajectory 45 deg")
         self.speed_var = tk.StringVar(value="60")
         self.mode_var = tk.StringVar(value="impedance_grasp")
-        self.selected_finger_var = tk.StringVar(value="Index")
         self.activity_filter_var = tk.StringVar(value="All activity")
         self.stage_joint_var = tk.StringVar(value=joint_display_name(all_joint_names()[0]))
         self.stage_target_var = tk.DoubleVar(value=0.0)
         self.stage_settings_var = tk.StringVar(value="")
+        self.connection_badge_var = tk.StringVar(value="Disconnected")
 
+        configure_style(self)
         self._build_ui()
         self.after(50, self._poll_controller_events)
         self.after(50, self._poll_ui_queue)
         self.after(500, self._poll_visualizer_process)
         self.after(250, lambda: self.connect(automatic=True))
         self.hand_var.trace_add("write", self._on_hand_selection_changed)
+        self.channel_var.trace_add("write", lambda *_args: self._update_preview_caption())
         for setting_var in (
             self.mode_var,
             self.speed_var,
@@ -123,228 +148,355 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._motion_buttons.append(button)
         return button
 
+    # -- Layout scaffolding: sidebar, top bar, page container -------------
+
     def _build_ui(self) -> None:
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.configure(background=CANVAS_BG)
+        self.columnconfigure(0, weight=0)
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(0, weight=1)
 
-        toolbar = ttk.Frame(self, padding=(10, 8))
-        toolbar.grid(row=0, column=0, sticky="ew")
-        for column in (1, 3, 5):
-            toolbar.columnconfigure(column, weight=1)
+        self._build_sidebar()
 
-        ttk.Label(toolbar, text="Hand").grid(row=0, column=0, sticky="w")
-        ttk.Combobox(
-            toolbar,
-            textvariable=self.hand_var,
-            values=("left", "right"),
-            state="readonly",
-            width=8,
-        ).grid(row=0, column=1, sticky="ew", padx=(6, 12))
+        main_area = ttk.Frame(self, style="Canvas.TFrame")
+        main_area.grid(row=0, column=1, sticky="nsew")
+        main_area.columnconfigure(0, weight=1)
+        main_area.rowconfigure(1, weight=1)
 
-        ttk.Label(toolbar, text="Channel").grid(row=0, column=2, sticky="w")
-        ttk.Spinbox(toolbar, from_=0, to=7, textvariable=self.channel_var, width=5).grid(
-            row=0, column=3, sticky="w", padx=(6, 12)
-        )
+        topbar = ttk.Frame(main_area, style="TopBar.TFrame", padding=(24, 16))
+        topbar.grid(row=0, column=0, sticky="ew")
+        self._build_topbar(topbar)
 
-        ttk.Label(toolbar, text="Strength").grid(row=0, column=4, sticky="w")
-        ttk.Combobox(
-            toolbar,
-            textvariable=self.strength_var,
-            values=tuple(STRENGTH_PRESETS),
-            state="readonly",
-            width=10,
-        ).grid(row=0, column=5, sticky="ew", padx=(6, 12))
+        page_container = ttk.Frame(main_area, style="Canvas.TFrame")
+        page_container.grid(row=1, column=0, sticky="nsew")
+        page_container.columnconfigure(0, weight=1)
+        page_container.rowconfigure(0, weight=1)
 
-        self._connect_button = ttk.Button(toolbar, text="Connect", command=self.connect)
-        self._connect_button.grid(row=0, column=6, padx=(0, 6))
-        ttk.Button(toolbar, text="Disconnect", command=self.disconnect).grid(row=0, column=7)
+        for name in ("Control", "Hand View", "Activity", "Settings", "About"):
+            page = ttk.Frame(page_container, style="Canvas.TFrame")
+            page.grid(row=0, column=0, sticky="nsew")
+            self._pages[name] = page
 
-        settings = ttk.LabelFrame(self, text="Settings", padding=10)
-        settings.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 10))
-        settings.columnconfigure(1, weight=1)
-        settings.columnconfigure(3, weight=1)
-        settings.columnconfigure(5, weight=1)
-        settings.columnconfigure(7, weight=1)
+        self._build_control_page(self._pages["Control"])
+        self._build_hand_view_page(self._pages["Hand View"])
+        self._build_activity_page(self._pages["Activity"])
+        self._build_settings_page(self._pages["Settings"])
+        self._build_about_page(self._pages["About"])
 
-        ttk.Label(settings, text="DLL").grid(row=0, column=0, sticky="w")
-        ttk.Entry(settings, textvariable=self.dll_var).grid(row=0, column=1, sticky="ew", padx=(6, 12))
-        ttk.Label(settings, text="Device").grid(row=0, column=2, sticky="w")
-        ttk.Entry(settings, textvariable=self.device_type_var, width=8).grid(
-            row=0, column=3, sticky="w", padx=(6, 12)
-        )
-        ttk.Label(settings, text="Index").grid(row=0, column=4, sticky="w")
-        ttk.Entry(settings, textvariable=self.device_index_var, width=6).grid(
-            row=0, column=5, sticky="w", padx=(6, 12)
-        )
-        ttk.Label(settings, text="Mode").grid(row=0, column=6, sticky="w")
-        ttk.Combobox(
-            settings,
-            textvariable=self.mode_var,
-            values=tuple(CONTROL_MODES),
-            state="readonly",
-            width=18,
-        ).grid(row=0, column=7, sticky="ew", padx=(6, 12))
-        ttk.Label(settings, text="Deg/s").grid(row=0, column=8, sticky="w")
-        ttk.Entry(settings, textvariable=self.speed_var, width=8).grid(
-            row=0, column=9, sticky="w", padx=(6, 0)
-        )
-        ttk.Label(settings, text="Safety").grid(row=1, column=0, sticky="w", pady=(8, 0))
-        ttk.Combobox(
-            settings,
-            textvariable=self.safety_guard_var,
-            values=tuple(SAFETY_GUARD_PRESETS),
-            state="readonly",
-            width=18,
-        ).grid(row=1, column=1, sticky="ew", padx=(6, 12), pady=(8, 0))
-
-        main = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
-        main.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 10))
-
-        left = ttk.Frame(main)
-        right = ttk.Frame(main)
-        main.add(left, weight=3)
-        main.add(right, weight=2)
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(1, weight=1)
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(2, weight=1)
-
-        status = ttk.LabelFrame(left, text="Status", padding=10)
-        status.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        status.columnconfigure(0, weight=1)
-        ttk.Label(status, textvariable=self.status_var).grid(row=0, column=0, sticky="w")
-        ttk.Button(status, text="Copy Live Angles", command=self.copy_live_angles).grid(
-            row=0, column=1, padx=(10, 6)
-        )
-        ttk.Button(status, text="Clear Errors", command=self.clear_errors).grid(row=0, column=2, padx=(0, 6))
-        self._make_motion_button(status, text="Relax Hand", command=self.relax_hand).grid(
-            row=0, column=3, padx=(0, 6)
-        )
-        self._viewer_button = ttk.Button(
-            status,
-            text="3D Hand",
-            command=self.open_3d_viewer,
-            state="disabled",
-        )
-        self._viewer_button.grid(row=0, column=4)
-
-        finger_panel = ttk.LabelFrame(left, text="Finger Targets", padding=(10, 6))
-        finger_panel.grid(row=1, column=0, sticky="nsew")
-        finger_panel.columnconfigure(0, weight=1)
-        finger_panel.rowconfigure(0, weight=1)
-
-        finger_canvas = tk.Canvas(finger_panel, highlightthickness=0, borderwidth=0)
-        finger_scrollbar = ttk.Scrollbar(
-            finger_panel,
-            orient=tk.VERTICAL,
-            command=finger_canvas.yview,
-        )
-        finger_canvas.configure(yscrollcommand=finger_scrollbar.set)
-        finger_canvas.grid(row=0, column=0, sticky="nsew")
-        finger_scrollbar.grid(row=0, column=1, sticky="ns")
-
-        fingers = ttk.Frame(finger_canvas, padding=(0, 4, 4, 8))
-        finger_window = finger_canvas.create_window((0, 0), window=fingers, anchor="nw")
-        fingers.bind(
-            "<Configure>",
-            lambda _event: finger_canvas.configure(scrollregion=finger_canvas.bbox("all")),
-        )
-        finger_canvas.bind(
-            "<Configure>",
-            lambda event: finger_canvas.itemconfigure(finger_window, width=event.width),
-        )
-        self._finger_canvas = finger_canvas
-        self.bind_all("<MouseWheel>", self._on_finger_mousewheel, add="+")
-        self.bind_all("<Button-4>", self._on_finger_mousewheel, add="+")
-        self.bind_all("<Button-5>", self._on_finger_mousewheel, add="+")
-
-        fingers.columnconfigure(1, weight=1)
-        fingers.columnconfigure(4, weight=1)
-
-        row = 0
-        for finger, joints in FINGER_JOINTS.items():
-            ttk.Label(fingers, text=finger).grid(row=row, column=0, sticky="w", pady=(6, 2))
-            self._make_motion_button(
-                fingers,
-                text="Send",
-                command=lambda name=finger: self.send_finger(name),
-            ).grid(row=row, column=5, sticky="ew", padx=(10, 0), pady=(6, 2))
-            row += 1
-            for joint in joints:
-                label = joint.replace("_", " ").title()
-                value_var = tk.DoubleVar(value=0.0)
-                live_var = tk.StringVar(value="live n/a")
-                self.joint_vars[joint] = value_var
-                self.joint_live_vars[joint] = live_var
-                ttk.Label(fingers, text=label).grid(row=row, column=0, sticky="w")
-                ttk.Scale(
-                    fingers,
-                    variable=value_var,
-                    from_=0.0,
-                    to=100.0,
-                    orient=tk.HORIZONTAL,
-                ).grid(row=row, column=1, columnspan=3, sticky="ew", padx=(8, 8))
-                ttk.Label(fingers, textvariable=value_var, width=7).grid(row=row, column=4, sticky="w")
-                ttk.Label(fingers, textvariable=live_var, width=18).grid(row=row, column=5, sticky="w")
-                row += 1
-
-        presets = ttk.LabelFrame(right, text="Presets", padding=10)
-        presets.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        for column in range(2):
-            presets.columnconfigure(column, weight=1)
-        for index, pose_name in enumerate(SIMPLE_POSES):
-            ttk.Button(
-                presets,
-                text=pose_name,
-                command=lambda name=pose_name: self.apply_pose(name),
-            ).grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
-        self._make_motion_button(presets, text="Send Full Pose", command=self.send_full_pose).grid(
-            row=2, column=0, columnspan=2, sticky="ew", padx=4, pady=(10, 4)
-        )
-        self._make_motion_button(presets, text="Debug Open", command=self.debug_open_pose).grid(
-            row=3, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4)
-        )
-        self._make_motion_button(presets, text="Open Assist", command=self.open_assist).grid(
-            row=4, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4)
-        )
-
-        self._build_staged_action_panel(right)
-
-        log_frame = ttk.LabelFrame(right, text="Activity", padding=8)
-        log_frame.grid(row=2, column=0, sticky="nsew")
-        log_frame.columnconfigure(0, weight=1)
-        log_frame.rowconfigure(1, weight=1)
-
-        activity_controls = ttk.Frame(log_frame)
-        activity_controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        activity_controls.columnconfigure(1, weight=1)
-        ttk.Label(activity_controls, text="Show").grid(row=0, column=0, sticky="w", padx=(0, 6))
-        activity_filter = ttk.Combobox(
-            activity_controls,
-            textvariable=self.activity_filter_var,
-            values=("All activity", "Warnings/errors only"),
-            state="readonly",
-            width=22,
-        )
-        activity_filter.grid(row=0, column=1, sticky="w")
-        activity_filter.bind("<<ComboboxSelected>>", self._render_activity_log)
-        ttk.Button(
-            activity_controls,
-            text="Copy Diagnostics",
-            command=self.copy_diagnostics,
-        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
-
-        self.log_text = tk.Text(log_frame, height=18, wrap="word")
-        self.log_text.grid(row=1, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
-        scrollbar.grid(row=1, column=1, sticky="ns")
-        self.log_text.configure(yscrollcommand=scrollbar.set)
-
+        self._show_page("Control")
         self._refresh_staged_action_view()
 
+    def _build_sidebar(self) -> None:
+        sidebar = ttk.Frame(self, style="Sidebar.TFrame", width=200)
+        sidebar.grid(row=0, column=0, sticky="ns")
+        sidebar.grid_propagate(False)
+
+        brand = ttk.Frame(sidebar, style="Sidebar.TFrame", padding=(18, 20, 18, 24))
+        brand.pack(fill="x")
+        ttk.Label(brand, text="DexHand021", style="SidebarBrand.TLabel").pack(anchor="w")
+
+        for name in ("Control", "Hand View", "Activity", "Settings", "About"):
+            button = ttk.Button(
+                sidebar, text=name, style="Nav.TButton",
+                command=lambda n=name: self._show_page(n),
+            )
+            button.pack(fill="x", padx=10, pady=1)
+            self._nav_buttons[name] = button
+
+    def _build_topbar(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(1, weight=1)
+
+        title_row = ttk.Frame(parent, style="TopBar.TFrame")
+        title_row.grid(row=0, column=0, sticky="w")
+        ttk.Label(title_row, text="DexHand021 Control Center", style="TopBarTitle.TLabel").pack(side="left")
+        self._connection_dot = ttk.Label(title_row, text="●", style="StatusDisconnected.TLabel")
+        self._connection_dot.pack(side="left", padx=(10, 3))
+        self._connection_word = ttk.Label(
+            title_row, textvariable=self.connection_badge_var, style="StatusDisconnected.TLabel"
+        )
+        self._connection_word.pack(side="left")
+        ttk.Label(title_row, textvariable=self.status_var, style="TopBar.TLabel").pack(
+            side="left", padx=(12, 0)
+        )
+
+        controls = ttk.Frame(parent, style="TopBar.TFrame")
+        controls.grid(row=0, column=1, sticky="e")
+
+        ttk.Label(controls, text="Hand", style="TopBar.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Combobox(
+            controls, textvariable=self.hand_var, values=("left", "right"), state="readonly", width=8,
+        ).pack(side="left", padx=(0, 18))
+        ttk.Label(controls, text="Channel", style="TopBar.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Spinbox(controls, from_=0, to=7, textvariable=self.channel_var, width=5).pack(
+            side="left", padx=(0, 18)
+        )
+        ttk.Label(controls, text="Strength", style="TopBar.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Combobox(
+            controls, textvariable=self.strength_var, values=tuple(STRENGTH_PRESETS),
+            state="readonly", width=10,
+        ).pack(side="left", padx=(0, 18))
+        self._connect_button = ttk.Button(controls, text="Connect", style="Accent.TButton", command=self.connect)
+        self._connect_button.pack(side="left", padx=(0, 6))
+        ttk.Button(controls, text="Disconnect", style="Danger.TButton", command=self.disconnect).pack(side="left")
+
+    def _set_connection_badge(self, connected: bool) -> None:
+        self.connection_badge_var.set("Connected" if connected else "Disconnected")
+        style = "StatusConnected.TLabel" if connected else "StatusDisconnected.TLabel"
+        self._connection_dot.configure(style=style)
+        self._connection_word.configure(style=style)
+
+    def _show_page(self, name: str) -> None:
+        if name not in self._pages:
+            return
+        if name == "Hand View" and self._preview_large is None and self._preview_large_holder is not None:
+            self._preview_large = EmbeddedHandView(self._preview_large_holder, hand=self.hand_var.get())
+            self._preview_large.pack(fill="both", expand=True)
+        self._current_page = name
+        for page_name, button in self._nav_buttons.items():
+            button.configure(style="NavSelected.TButton" if page_name == name else "Nav.TButton")
+        self._pages[name].tkraise()
+
+    def _make_scroll_page(self, parent: ttk.Frame) -> tuple[tk.Canvas, ttk.Frame]:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(0, weight=1)
+        canvas = tk.Canvas(parent, highlightthickness=0, borderwidth=0, background=CANVAS_BG)
+        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+
+        body = ttk.Frame(canvas, style="Canvas.TFrame")
+        window = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
+
+        def _wheel(event: tk.Event) -> None:
+            if getattr(event, "num", None) == 4:
+                units = -1
+            elif getattr(event, "num", None) == 5:
+                units = 1
+            else:
+                delta = int(getattr(event, "delta", 0))
+                if delta == 0:
+                    return
+                units = -1 if delta > 0 else 1
+            canvas.yview_scroll(units, "units")
+
+        def _bind_wheel(_e: tk.Event | None = None) -> None:
+            canvas.bind_all("<MouseWheel>", _wheel)
+            canvas.bind_all("<Button-4>", _wheel)
+            canvas.bind_all("<Button-5>", _wheel)
+
+        def _unbind_wheel(_e: tk.Event | None = None) -> None:
+            canvas.unbind_all("<MouseWheel>")
+            canvas.unbind_all("<Button-4>")
+            canvas.unbind_all("<Button-5>")
+
+        canvas.bind("<Enter>", _bind_wheel)
+        canvas.bind("<Leave>", _unbind_wheel)
+        return canvas, body
+
+    # -- Control page -------------------------------------------------------
+
+    def _build_control_page(self, parent: ttk.Frame) -> None:
+        _canvas, body = self._make_scroll_page(parent)
+        for col in (0, 1, 2):
+            body.columnconfigure(col, weight=1, uniform="control")
+
+        settings_card = RoundedCard(body, title="Settings")
+        settings_card.grid(row=0, column=0, sticky="new", padx=(20, 8), pady=(20, 10))
+        self._build_settings_fields(settings_card.content)
+
+        status_card = RoundedCard(body, title="Status & Utilities")
+        status_card.grid(row=0, column=1, sticky="new", padx=8, pady=(20, 10))
+        self._build_status_utilities_card(status_card.content)
+
+        preview_card = self._build_hand_preview_card(body)
+        preview_card.grid(row=0, column=2, sticky="new", padx=(8, 20), pady=(20, 10))
+
+        finger_card = self._build_finger_targets_card(body)
+        finger_card.grid(row=1, column=0, columnspan=2, sticky="new", padx=(20, 8), pady=(0, 20))
+
+        right_col = ttk.Frame(body, style="Canvas.TFrame")
+        right_col.grid(row=1, column=2, sticky="new", padx=(8, 20), pady=(0, 20))
+        right_col.columnconfigure(0, weight=1)
+
+        presets_card = self._build_presets_card(right_col)
+        presets_card.grid(row=0, column=0, sticky="ew")
+
+        self._build_staged_action_panel(right_col)
+
+    def _build_settings_fields(self, parent: ttk.Frame, *, wide: bool = False) -> None:
+        fields = (
+            ("DLL", self.dll_var, "path"),
+            ("Device", self.device_type_var, "entry"),
+            ("Index", self.device_index_var, "entry"),
+            ("Mode", self.mode_var, "combo", tuple(CONTROL_MODES)),
+            ("Deg/s", self.speed_var, "entry"),
+            ("Safety", self.safety_guard_var, "combo", tuple(SAFETY_GUARD_PRESETS)),
+        )
+        columns = 2 if wide else 1
+        for col in range(columns):
+            parent.columnconfigure(col, weight=1)
+        for index, (label, var, kind, *extra) in enumerate(fields):
+            row = ttk.Frame(parent)
+            row.grid(
+                row=index // columns, column=index % columns, sticky="ew",
+                padx=(0, 12) if wide and index % columns == 0 else 0, pady=6,
+            )
+            ttk.Label(row, text=label, style="CardMuted.TLabel").pack(anchor="w")
+            if kind == "path":
+                entry_row = ttk.Frame(row)
+                entry_row.pack(fill="x", pady=(2, 0))
+                ttk.Entry(entry_row, textvariable=var).pack(side="left", fill="x", expand=True)
+                ttk.Button(entry_row, text="...", width=3, command=self._browse_dll).pack(
+                    side="left", padx=(4, 0)
+                )
+            elif kind == "combo":
+                ttk.Combobox(row, textvariable=var, values=extra[0], state="readonly").pack(
+                    fill="x", pady=(2, 0)
+                )
+            else:
+                ttk.Entry(row, textvariable=var).pack(fill="x", pady=(2, 0))
+
+    def _browse_dll(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Select DexHand CAN-FD DLL",
+            filetypes=(("DLL files", "*.dll"), ("All files", "*.*")),
+        )
+        if path:
+            self.dll_var.set(path)
+
+    def _build_status_utilities_card(self, body: ttk.Frame) -> None:
+        for col in (0, 1):
+            body.columnconfigure(col, weight=1)
+        ttk.Button(
+            body, text="Copy Live Angles", style="Tool.TButton", command=self.copy_live_angles,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 6))
+        ttk.Button(
+            body, text="Clear Errors", style="Tool.TButton", command=self.clear_errors,
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 6))
+        self._make_motion_button(
+            body, text="Relax Hand", style="Tool.TButton", command=self.relax_hand,
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self._viewer_button = ttk.Button(
+            body, text="3D Hand", style="Tool.TButton", command=self.open_3d_viewer, state="disabled",
+        )
+        self._viewer_button.grid(row=1, column=1, sticky="ew", padx=(4, 0))
+
+    def _build_hand_preview_card(self, parent: ttk.Frame) -> RoundedCard:
+        card = RoundedCard(parent, title="Hand Preview", subtitle="3D")
+        holder = ttk.Frame(card.content, width=300, height=210)
+        holder.pack(fill="both", expand=True)
+        holder.pack_propagate(False)
+        self._preview_compact = EmbeddedHandView(holder, hand=self.hand_var.get())
+        self._preview_compact.pack(fill="both", expand=True)
+
+        caption = ttk.Frame(card.content)
+        caption.pack(fill="x", pady=(8, 0))
+        self._preview_caption_var = tk.StringVar()
+        ttk.Label(caption, textvariable=self._preview_caption_var, style="CardFaint.TLabel").pack(side="left")
+        ttk.Label(caption, text="Drag to rotate · Scroll to zoom", style="CardFaint.TLabel").pack(
+            side="right"
+        )
+        self._update_preview_caption()
+        return card
+
+    def _update_preview_caption(self) -> None:
+        if not hasattr(self, "_preview_caption_var"):
+            return
+        hand = self.hand_var.get().title()
+        channel = self.channel_var.get()
+        self._preview_caption_var.set(f"{hand} Hand · Channel {channel}")
+
+    def _build_finger_targets_card(self, parent: ttk.Frame) -> RoundedCard:
+        card = RoundedCard(parent)
+        body = card.content
+        header = ttk.Frame(body)
+        header.pack(fill="x", pady=(0, 10))
+        ttk.Label(header, text="Finger Targets", style="CardTitle.TLabel").pack(side="left")
+        ttk.Button(
+            header, text="↺ Reset", style="Tool.TButton", command=self._reset_finger_targets,
+        ).pack(side="right")
+
+        table = ttk.Frame(body)
+        table.pack(fill="both", expand=True)
+        for col, weight in ((0, 0), (1, 1), (2, 1), (3, 1), (4, 0)):
+            table.columnconfigure(col, weight=weight)
+
+        for col, text in enumerate(("Finger", "Rotation / Spread", "DIP", "MCP", "")):
+            ttk.Label(table, text=text, style="CardMuted.TLabel").grid(
+                row=0, column=col, sticky="w", padx=6, pady=(0, 8)
+            )
+
+        row = 1
+        for finger, joints in FINGER_JOINTS.items():
+            columns: dict[str, str | None] = {"rotation": None, "dip": None, "mcp": None}
+            for joint in joints:
+                columns[_joint_column(joint)] = joint
+
+            ttk.Label(table, text=finger, style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=6, pady=10
+            )
+            for col_index, key in enumerate(("rotation", "dip", "mcp"), start=1):
+                joint = columns[key]
+                if joint is None:
+                    ttk.Label(table, text="—", style="CardFaint.TLabel").grid(
+                        row=row, column=col_index, pady=10
+                    )
+                else:
+                    self._build_joint_cell(table, joint, row, col_index)
+            self._make_motion_button(
+                table, text="Send", style="Tool.TButton",
+                command=lambda name=finger: self.send_finger(name),
+            ).grid(row=row, column=4, sticky="ew", padx=6, pady=10)
+            row += 1
+        return card
+
+    def _build_joint_cell(self, parent: ttk.Frame, joint: str, row: int, column: int) -> None:
+        cell = ttk.Frame(parent)
+        cell.grid(row=row, column=column, sticky="ew", padx=6, pady=10)
+        value_var = tk.DoubleVar(value=0.0)
+        live_var = tk.StringVar(value="live n/a")
+        self.joint_vars[joint] = value_var
+        self.joint_live_vars[joint] = live_var
+        ttk.Scale(cell, variable=value_var, from_=0.0, to=100.0, orient=tk.HORIZONTAL).pack(fill="x")
+        caption = ttk.Frame(cell)
+        caption.pack(fill="x", pady=(2, 0))
+        ttk.Label(caption, textvariable=value_var, style="CardMuted.TLabel", width=6).pack(side="left")
+        ttk.Label(caption, textvariable=live_var, style="CardFaint.TLabel").pack(side="left", padx=(6, 0))
+
+    def _reset_finger_targets(self) -> None:
+        for var in self.joint_vars.values():
+            var.set(0.0)
+        self._log("Reset finger targets to 0 deg (not sent)")
+
+    def _build_presets_card(self, parent: ttk.Frame) -> RoundedCard:
+        card = RoundedCard(parent, title="Presets")
+        body = card.content
+        for col in (0, 1):
+            body.columnconfigure(col, weight=1)
+        for index, pose_name in enumerate(SIMPLE_POSES):
+            ttk.Button(
+                body, text=pose_name, style="Tool.TButton",
+                command=lambda name=pose_name: self.apply_pose(name),
+            ).grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
+        next_row = (len(SIMPLE_POSES) + 1) // 2
+        self._make_motion_button(
+            body, text="Send Full Pose", command=self.send_full_pose,
+        ).grid(row=next_row, column=0, columnspan=2, sticky="ew", padx=4, pady=(10, 4))
+        self._make_motion_button(
+            body, text="Debug Open", command=self.debug_open_pose,
+        ).grid(row=next_row + 1, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4))
+        self._make_motion_button(
+            body, text="Open Assist", command=self.open_assist,
+        ).grid(row=next_row + 2, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 4))
+        return card
+
     def _build_staged_action_panel(self, parent: ttk.Frame) -> None:
-        panel = ttk.LabelFrame(parent, text="Staged Action", padding=8)
-        panel.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        card = RoundedCard(parent, title="Staged Action")
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        panel = card.content
         panel.columnconfigure(0, weight=1)
 
         editor = ttk.Frame(panel)
@@ -422,6 +574,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         ttk.Label(
             panel,
             textvariable=self.stage_settings_var,
+            style="CardMuted.TLabel",
             justify="left",
         ).grid(row=3, column=0, sticky="w", pady=(6, 0))
 
@@ -432,12 +585,14 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._stage_run_button = self._make_motion_button(
             run_controls,
             text="Run Step",
+            style="Accent.TButton",
             command=self.run_staged_action,
         )
         self._stage_run_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._stage_stop_button = ttk.Button(
             run_controls,
             text="Stop",
+            style="Danger.TButton",
             command=self.stop_staged_action,
             state="disabled",
         )
@@ -445,7 +600,108 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         ttk.Label(
             panel,
             text="Stop relaxes both motors on each affected board.",
+            style="CardFaint.TLabel",
         ).grid(row=5, column=0, sticky="w", pady=(5, 0))
+
+    # -- Hand View / Activity / Settings / About pages -----------------------
+
+    def _build_hand_view_page(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 20, 20, 12))
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(header, text="Hand View", style="PageTitle.TLabel").pack(side="left")
+        ttk.Button(
+            header, text="Open Interactive Control Window", command=self.open_3d_viewer,
+        ).pack(side="right")
+
+        holder = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 0, 20, 20))
+        holder.grid(row=1, column=0, sticky="nsew")
+        self._preview_large_holder = holder
+
+    def _build_activity_page(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 20, 20, 12))
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(header, text="Activity / Diagnostics", style="PageTitle.TLabel").pack(side="left")
+
+        card = RoundedCard(parent, expand=True)
+        card.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 20))
+        log_frame = card.content
+        log_frame.columnconfigure(0, weight=1)
+        log_frame.rowconfigure(1, weight=1)
+
+        activity_controls = ttk.Frame(log_frame)
+        activity_controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        activity_controls.columnconfigure(1, weight=1)
+        ttk.Label(activity_controls, text="Show", style="CardMuted.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
+        )
+        activity_filter = ttk.Combobox(
+            activity_controls,
+            textvariable=self.activity_filter_var,
+            values=("All activity", "Warnings/errors only"),
+            state="readonly",
+            width=22,
+        )
+        activity_filter.grid(row=0, column=1, sticky="w")
+        activity_filter.bind("<<ComboboxSelected>>", self._render_activity_log)
+        ttk.Button(
+            activity_controls,
+            text="Copy Diagnostics",
+            command=self.copy_diagnostics,
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
+
+        self.log_text = tk.Text(log_frame, wrap="word", relief="flat", borderwidth=0, background=CARD_BG)
+        self.log_text.grid(row=1, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.log_text.configure(yscrollcommand=scrollbar.set)
+
+    def _build_settings_page(self, parent: ttk.Frame) -> None:
+        _canvas, body = self._make_scroll_page(parent)
+        header = ttk.Frame(body, style="Canvas.TFrame", padding=(20, 20, 20, 12))
+        header.pack(fill="x")
+        ttk.Label(header, text="Settings", style="PageTitle.TLabel").pack(side="left")
+
+        card = RoundedCard(body)
+        card.pack(fill="x", padx=20, pady=(0, 20))
+        self._build_settings_fields(card.content, wide=True)
+
+    def _build_about_page(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(0, weight=1)
+        header = ttk.Frame(parent, style="Canvas.TFrame", padding=(20, 20, 20, 12))
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(header, text="About", style="PageTitle.TLabel").pack(side="left")
+
+        card = RoundedCard(parent)
+        card.grid(row=1, column=0, sticky="new", padx=20, pady=(0, 20))
+        body = card.content
+        ttk.Label(body, text="DexHand021 Control Center", style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(
+            body,
+            text=(
+                "Local control dashboard for the DexHand021 robotic hand over ZLG "
+                "CAN-FD. Connects to hardware (or a software simulator), drives "
+                "named-joint targets, staged multi-joint actions, and a live 3D "
+                "preview of the hand model."
+            ),
+            style="Card.TLabel",
+            wraplength=520,
+            justify="left",
+        ).pack(anchor="w", pady=(8, 12))
+        for label, value in (
+            ("Hand model", "DexHand021, 6 boards / 12 motors per hand"),
+            ("Transport", "ZLG USBCAN-FD, CAN-FD channel"),
+            ("3D preview", "Embedded Three.js renderer (read-only camera)"),
+        ):
+            row = ttk.Frame(body)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=label, style="CardMuted.TLabel", width=16).pack(side="left")
+            ttk.Label(row, text=value, style="Card.TLabel").pack(side="left")
 
     def _selected_stage_joint(self) -> str:
         display = self.stage_joint_var.get()
@@ -590,6 +846,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         self._motion_gate.cancel_active("hand_changed")
         if self._staged_action.bind_hand(hand):
             self._log("Cleared staged action because the selected hand changed", major=True)
+        if self._preview_compact is not None:
+            self._preview_compact.set_hand(hand)
+        if self._preview_large is not None:
+            self._preview_large.set_hand(hand)
+        self._update_preview_caption()
         self._refresh_staged_action_view()
 
     def _on_staged_setting_changed(self, *_args: object) -> None:
@@ -643,7 +904,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             for joint, target in snapshot.targets
         )
         self._log(
-            f"Running staged action via synchronized broadcast: {targets_text}; "
+            f"Running staged action with synchronized 50 Hz setpoints: {targets_text}; "
             f"mode={mode}, speed={speed:.2f}deg/s, current={current}mA, "
             f"guard={safety_guard:.2f}deg"
         )
@@ -661,8 +922,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                     "staged_action_done",
                     {
                         "sent": result.sent_frames,
+                        "samples": result.completed_samples,
                         "cancel_reason": result.cancel_reason,
                         "relaxed_boards": result.relaxed_boards,
+                        "motion_observed": result.motion_observed,
+                        "max_measured_movement": result.max_measured_movement_degrees,
                     },
                 )
             )
@@ -677,29 +941,6 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self.status_var.set("Stopping staged action...")
             self._log("Stopping staged action; affected boards will be relaxed")
         self._refresh_stage_controls()
-
-    def _on_finger_mousewheel(self, event: tk.Event) -> str | None:
-        canvas = self._finger_canvas
-        if canvas is None:
-            return None
-        pointer_x = self.winfo_pointerx()
-        pointer_y = self.winfo_pointery()
-        left = canvas.winfo_rootx()
-        top = canvas.winfo_rooty()
-        if not (left <= pointer_x < left + canvas.winfo_width() and top <= pointer_y < top + canvas.winfo_height()):
-            return None
-
-        if getattr(event, "num", None) == 4:
-            units = -1
-        elif getattr(event, "num", None) == 5:
-            units = 1
-        else:
-            delta = int(getattr(event, "delta", 0))
-            if delta == 0:
-                return None
-            units = -1 if delta > 0 else 1
-        canvas.yview_scroll(units, "units")
-        return "break"
 
     def set_status(self, status: str) -> None:
         self.status_var.set(status)
@@ -774,6 +1015,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         if self._connect_button is not None:
             self._connect_button.configure(state="normal")
         self.status_var.set("Disconnected")
+        self._set_connection_badge(False)
         self._log("Disconnected")
         self._refresh_staged_action_view()
 
@@ -783,8 +1025,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             raise ZCANException("Start live feedback before opening the 3D viewer")
         hand = self.hand_var.get()
         if self._viewer_process.is_running:
-            self._log("3D viewer is already open")
-            return
+            # pywebview can occasionally leave its child process alive after
+            # the native window disappears.  There is no portable focus API,
+            # so a second click is an explicit, recoverable restart.
+            self._log("Restarting the existing 3D viewer session")
+            self._shutdown_viewer_session()
         joints = tuple(marker.joint for marker in build_joint_metadata(hand))
         control = ViewerControlService(
             controller,
@@ -823,13 +1068,24 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         controller = self._require_controller()
         hand = self.hand_var.get()
 
+        # Clearing firmware errors is a safety/recovery operation.  A viewer
+        # drag whose pointer-up was lost must not be able to block it or retain
+        # motion ownership while feedback is temporarily stopped.
+        if self._viewer_control is not None:
+            self._viewer_control.motion.cancel_all("Clearing motor errors")
+            self._viewer_control.motion.wait_for_idle(timeout=1.0)
+
         def work() -> None:
             was_receiving = controller.is_receiving
             if was_receiving:
                 controller.stop_background_receive()
-            results = controller.clear_errors(hand=hand)
-            if was_receiving:
-                controller.start_background_receive()
+            try:
+                results = controller.clear_errors(hand=hand)
+            finally:
+                # A timeout or malformed clear-error response must not strand
+                # the connected controller with feedback permanently stopped.
+                if was_receiving and controller.is_connected and not controller.is_receiving:
+                    controller.start_background_receive()
             self.ui_queue.put(("errors_cleared", results))
 
         self._run_motion_worker("Clearing errors...", work)
@@ -916,7 +1172,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         targets = SIMPLE_POSES["Open"]
         mcp_joints = ("thumb_mcp", "index_mcp", "middle_mcp", "ring_mcp", "little_mcp")
 
-        def work() -> None:
+        def work(lease: DashboardMotionLease) -> None:
             before = {
                 joint: controller.get_latest_joint_feedback(joint, hand)
                 for joint in mcp_joints
@@ -933,8 +1189,9 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 firmware_speed=15000,
                 current=max(STRENGTH_PRESETS.values()),
                 use_broadcast=False,
+                cancel_event=lease.cancel_event,
             )
-            time.sleep(0.5)
+            lease.cancel_event.wait(0.5)
             after = {
                 joint: controller.get_latest_joint_feedback(joint, hand)
                 for joint in mcp_joints
@@ -944,9 +1201,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 for event in controller.drain_events(max_events=100)
                 if event.kind in ("error", "warning")
             ]
-            self.ui_queue.put(("open_assist_done", (sent, before, after, events)))
+            self.ui_queue.put(
+                ("open_assist_done", (sent, before, after, events, lease.cancel_reason))
+            )
 
-        self._run_motion_worker("Opening with assist...", work)
+        self._run_motion_worker("Opening with assist...", work, cancellable=True)
 
     def debug_open_pose(self) -> None:
         controller = self._require_controller()
@@ -1009,13 +1268,21 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
 
     def _send_joint_targets(self, targets: list[tuple[str, float]], status: str) -> None:
         controller = self._require_controller()
+        if self._fault_advice_active:
+            self._log("MOTION BLOCKED: Clear motor faults before sending another pose", major=True)
+            self.status_var.set("Motor fault - clear errors")
+            return
+        if self._temperature_advice_active:
+            self._log("MOTION BLOCKED: Allow the hand to cool before sending another pose", major=True)
+            self.status_var.set("Motor temperature warning")
+            return
         self._apply_safety_guard_to_controller(controller)
         hand = self.hand_var.get()
         speed = float(self.speed_var.get())
         current = STRENGTH_PRESETS[self.strength_var.get()]
         mode = self.mode_var.get()
 
-        def work() -> None:
+        def work(lease: DashboardMotionLease) -> None:
             sent = controller.send_joint_trajectory(
                 targets=dict(targets),
                 hand=hand,
@@ -1027,10 +1294,11 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 firmware_speed=15000,
                 current=current,
                 use_broadcast=False,
+                cancel_event=lease.cancel_event,
             )
-            self.ui_queue.put(("pose_sent", (sent, speed)))
+            self.ui_queue.put(("pose_sent", (sent, speed, lease.cancel_reason)))
 
-        self._run_motion_worker(status + "...", work)
+        self._run_motion_worker(status + "...", work, cancellable=True)
 
     def _run_motion_worker(self, status: str, func, cancellable: bool = False) -> None:
         label = status.rstrip(".")
@@ -1145,6 +1413,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
                 self._viewer_button.configure(state="normal")
             self._fault_advice_active = False
             self._temperature_advice_active = False
+            self._set_connection_badge(True)
             detected_boards = probe.firmware_versions[detected_hand]
             board_count = len(detected_boards)
             acknowledged = sum(result.acknowledged for result in feedback_results)
@@ -1179,6 +1448,7 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._connecting = False
             if self._connect_button is not None:
                 self._connect_button.configure(state="normal")
+            self._set_connection_badge(False)
             self.status_var.set("No hand detected - Connect to retry")
             label = "Automatic hand detection" if automatic else "Hand detection"
             self._log(f"{label} failed: {error}", major=True)
@@ -1191,17 +1461,32 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             self._log("Errors cleared; motion commands can be tried again")
             self._refresh_stage_controls()
         elif kind == "pose_sent":
-            self.status_var.set("Connected and receiving")
-            previews, speed = payload  # type: ignore[misc]
-            self._log(f"Sent {len(previews)} trajectory frames at {speed:.1f} deg/s")
+            previews, speed, cancel_reason = payload  # type: ignore[misc]
+            if cancel_reason is None:
+                self.status_var.set("Connected and receiving")
+                self._log(f"Sent {len(previews)} trajectory frames at {speed:.1f} deg/s")
+            else:
+                self.status_var.set("Trajectory stopped by safety event")
+                self._log(
+                    f"Trajectory stopped ({cancel_reason}) after {len(previews)} frames; "
+                    "clear the underlying fault before retrying",
+                    major=True,
+                )
         elif kind == "debug_open_done":
             self.status_var.set("Connected and receiving")
             for line in payload:  # type: ignore[union-attr]
                 self._log(str(line))
         elif kind == "open_assist_done":
-            self.status_var.set("Connected and receiving")
-            sent, before, after, events = payload  # type: ignore[misc]
-            self._log(f"Open Assist sent {len(sent)} frames using cascaded_pid at firm current")
+            sent, before, after, events, cancel_reason = payload  # type: ignore[misc]
+            if cancel_reason is None:
+                self.status_var.set("Connected and receiving")
+                self._log(f"Open Assist sent {len(sent)} frames using cascaded_pid at firm current")
+            else:
+                self.status_var.set("Open Assist stopped by safety event")
+                self._log(
+                    f"Open Assist stopped ({cancel_reason}) after {len(sent)} frames",
+                    major=True,
+                )
             for joint in ("thumb_mcp", "index_mcp", "middle_mcp", "ring_mcp", "little_mcp"):
                 before_angle = before[joint].angle if before[joint] is not None else None
                 after_angle = after[joint].angle if after[joint] is not None else None
@@ -1218,23 +1503,36 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
             result = payload  # type: ignore[assignment]
             reason = result["cancel_reason"]
             if reason is None:
-                self.status_var.set("Staged action complete")
-                self._log(
-                    f"Staged action complete: sent {result['sent']} synchronized broadcast frames"
-                )
+                if result["motion_observed"] is False:
+                    movement = result["max_measured_movement"] or 0.0
+                    self.status_var.set("Staged action sent - no motion detected")
+                    self._log(
+                        f"STAGED ACTION WARNING: commands were transmitted, but feedback moved "
+                        f"only {movement:.2f}deg. Try Normal strength, verify the selected mode, "
+                        "and inspect diagnostics for firmware or motor errors.",
+                        major=True,
+                    )
+                else:
+                    self.status_var.set("Staged action complete")
+                    self._log(
+                        f"Staged action complete: {result['samples']} synchronized samples, "
+                        f"{result['sent']} board command frames sent"
+                    )
             elif reason == "user_stop":
                 boards = result["relaxed_boards"]
                 formatted = ", ".join(f"0x{board_id:02X}" for board_id in boards) or "none"
                 self.status_var.set("Staged action stopped")
                 self._log(
-                    f"Staged action stopped after {result['sent']} broadcast frames; "
+                    f"Staged action stopped after {result['samples']} synchronized samples "
+                    f"({result['sent']} board command frames); "
                     f"relaxed affected boards: {formatted}",
                     major=True,
                 )
             else:
                 self.status_var.set("Staged action cancelled")
                 self._log(
-                    f"Staged action cancelled ({reason}) after {result['sent']} broadcast frames; "
+                    f"Staged action cancelled ({reason}) after {result['samples']} synchronized "
+                    f"samples ({result['sent']} board command frames); "
                     "no additional relax command was sent",
                     major=True,
                 )
@@ -1297,10 +1595,17 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         if controller is None:
             return
         hand = self.hand_var.get()
+        angles: dict[str, float] = {}
         for joint, live_var in self.joint_live_vars.items():
             feedback = controller.get_latest_joint_feedback(joint, hand)
             if feedback is not None:
                 live_var.set(f"live {feedback.angle:.2f} deg")
+                angles[joint] = feedback.angle
+        if angles:
+            if self._preview_compact is not None:
+                self._preview_compact.set_measured_angles(angles)
+            if self._preview_large is not None:
+                self._preview_large.set_measured_angles(angles)
         self._refresh_staged_action_view()
 
     def _require_controller(self) -> DexHandController:
@@ -1334,12 +1639,35 @@ class DexHandSimpleDashboard(GuiWorkerMixin, tk.Tk):
         try:
             self.disconnect()
         finally:
+            if self._preview_compact is not None:
+                self._preview_compact.close()
+            if self._preview_large is not None:
+                self._preview_large.close()
             self.destroy()
 
 
+def run_dashboard(simulate: bool = False) -> None:
+    """Construct and run the dashboard on a dedicated STA thread.
+
+    The embedded 3D preview hosts a WebView2 control, which requires an STA
+    COM apartment; Python's default main thread is MTA on Windows. If
+    pythonnet is unavailable for any reason, fall back to running directly
+    -- the embedded preview then degrades to its placeholder instead of
+    taking down the whole app.
+    """
+
+    def _run() -> None:
+        app = DexHandSimpleDashboard(simulate=simulate)
+        app.mainloop()
+
+    try:
+        run_on_sta_thread(_run)
+    except ImportError:
+        _run()
+
+
 def main() -> None:
-    app = DexHandSimpleDashboard()
-    app.mainloop()
+    run_dashboard()
 
 
 if __name__ == "__main__":
