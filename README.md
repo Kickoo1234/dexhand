@@ -3,7 +3,7 @@
 Python tooling for controlling a DexHand021 robotic hand over ZLG CAN-FD.
 
 to do:
-- tony stark esque hand
+- tony stark esque hand -- done
 - command/api calling ability control hand 
 
 ## Hardware
